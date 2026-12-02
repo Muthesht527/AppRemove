@@ -1,0 +1,176 @@
+"""QAbstractListModel for exposing applications to QML."""
+
+from typing import List, Dict, Any, Optional
+from PySide6.QtCore import (
+    QAbstractListModel, QModelIndex, Qt, QObject, Signal, Slot, Property
+)
+from .detector import detect_all_applications, filter_applications, get_application_sources
+
+
+class ApplicationModel(QAbstractListModel):
+    """Model for application list with search and filter support."""
+    
+    # Roles for QML access
+    IdRole = Qt.UserRole + 1
+    NameRole = Qt.UserRole + 2
+    VersionRole = Qt.UserRole + 3
+    SourceRole = Qt.UserRole + 4
+    PackageIdRole = Qt.UserRole + 5
+    SizeRole = Qt.UserRole + 6
+    SummaryRole = Qt.UserRole + 7
+    ArchRole = Qt.UserRole + 8
+    VendorRole = Qt.UserRole + 9
+    InstallTimeRole = Qt.UserRole + 10
+    IconRole = Qt.UserRole + 11
+    ExecRole = Qt.UserRole + 12
+    DesktopIdRole = Qt.UserRole + 13
+    DesktopFileRole = Qt.UserRole + 14
+    
+    # Signals
+    searchTextChanged = Signal(str)
+    sourceFilterChanged = Signal(str)
+    sourcesChanged = Signal(list)
+    countChanged = Signal(int)
+    
+    def __init__(self, parent: Optional[QObject] = None):
+        super().__init__(parent)
+        self._all_applications: List[Dict[str, Any]] = []
+        self._filtered_applications: List[Dict[str, Any]] = []
+        self._search_text: str = ''
+        self._source_filter: str = 'all'  # 'all', 'rpm', 'flatpak'
+        self._sources: List[str] = []
+        
+        # Load initial data
+        self.refresh()
+    
+    def roleNames(self) -> dict:
+        return {
+            self.IdRole: b'id',
+            self.NameRole: b'name',
+            self.VersionRole: b'version',
+            self.SourceRole: b'source',
+            self.PackageIdRole: b'packageId',
+            self.SizeRole: b'size',
+            self.SummaryRole: b'summary',
+            self.ArchRole: b'arch',
+            self.VendorRole: b'vendor',
+            self.InstallTimeRole: b'installTime',
+            self.IconRole: b'icon',
+            self.ExecRole: b'exec',
+            self.DesktopIdRole: b'desktopId',
+            self.DesktopFileRole: b'desktopFile',
+        }
+    
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return len(self._filtered_applications)
+    
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Any:
+        if not index.isValid() or index.row() >= len(self._filtered_applications):
+            return None
+        
+        app = self._filtered_applications[index.row()]
+        
+        if role == self.IdRole:
+            return app.get('id', '')
+        elif role == self.NameRole:
+            return app.get('name', '')
+        elif role == self.VersionRole:
+            return app.get('version', '')
+        elif role == self.SourceRole:
+            return app.get('source', '')
+        elif role == self.PackageIdRole:
+            return app.get('package_id', '')
+        elif role == self.SizeRole:
+            return app.get('size', 0)
+        elif role == self.SummaryRole:
+            return app.get('summary', '')
+        elif role == self.ArchRole:
+            return app.get('arch', '')
+        elif role == self.VendorRole:
+            return app.get('vendor', '')
+        elif role == self.InstallTimeRole:
+            return app.get('install_time', 0)
+        elif role == self.IconRole:
+            return app.get('icon', '')
+        elif role == self.ExecRole:
+            return app.get('exec', '')
+        elif role == self.DesktopIdRole:
+            return app.get('desktop_id', '')
+        elif role == self.DesktopFileRole:
+            return app.get('desktop_file', '')
+        
+        return None
+    
+    @Property(str, notify=searchTextChanged)
+    def searchText(self) -> str:
+        return self._search_text
+    
+    @searchText.setter
+    def searchText(self, text: str):
+        if self._search_text != text:
+            self._search_text = text
+            self._rebuild_filtered()
+            self.searchTextChanged.emit(text)
+    
+    @Property(str, notify=sourceFilterChanged)
+    def sourceFilter(self) -> str:
+        return self._source_filter
+    
+    @sourceFilter.setter
+    def sourceFilter(self, source: str):
+        if self._source_filter != source:
+            self._source_filter = source
+            self._rebuild_filtered()
+            self.sourceFilterChanged.emit(source)
+    
+    @Property(list, notify=sourcesChanged)
+    def sources(self) -> list:
+        return self._sources
+    
+    @Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._filtered_applications)
+    
+    def _rebuild_filtered(self):
+        """Rebuild filtered list and notify views."""
+        new_filtered = filter_applications(
+            self._all_applications,
+            self._search_text,
+            self._source_filter if self._source_filter != 'all' else ''
+        )
+        if new_filtered != self._filtered_applications:
+            self.beginResetModel()
+            self._filtered_applications = new_filtered
+            self.endResetModel()
+            self.countChanged.emit(len(self._filtered_applications))
+    
+    @Slot()
+    def refresh(self):
+        """Reload applications from all sources."""
+        self.beginResetModel()
+        self._all_applications = detect_all_applications()
+        self._sources = ['all'] + get_application_sources(self._all_applications)
+        # Rebuild filtered after updating all_applications
+        self._filtered_applications = filter_applications(
+            self._all_applications,
+            self._search_text,
+            self._source_filter if self._source_filter != 'all' else ''
+        )
+        self.endResetModel()
+        self.sourcesChanged.emit(self._sources)
+        self.countChanged.emit(len(self._filtered_applications))
+    
+    @Slot(int, result='QVariant')
+    def getApplication(self, row: int) -> Dict[str, Any]:
+        """Get full application data for a row (for detail view)."""
+        if 0 <= row < len(self._filtered_applications):
+            return self._filtered_applications[row]
+        return {}
+    
+    @Slot(str, result=int)
+    def findByPackageId(self, package_id: str) -> int:
+        """Find row index by package ID."""
+        for i, app in enumerate(self._filtered_applications):
+            if app.get('package_id') == package_id:
+                return i
+        return -1
