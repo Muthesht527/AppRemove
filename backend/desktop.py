@@ -167,6 +167,8 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
             arch = ""
             vendor = ""
             install_time = 0
+            installation = ""
+            source_rpm = ""
 
             if flatpak_id:
                 source = "flatpak"
@@ -176,6 +178,7 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
                     version = fp.get("version", "")
                     size = fp.get("size", 0)
                     summary = fp.get("summary", "") or comment
+                    installation = fp.get("installation", "")
                 if not name:
                     name = flatpak_id
             else:
@@ -190,6 +193,7 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
                         arch = pkg.get("arch", "")
                         vendor = pkg.get("vendor", "")
                         install_time = pkg.get("install_time", 0)
+                        source_rpm = pkg.get("source_rpm", "")
                 else:
                     source = "local"
                     package_id = desktop_id
@@ -210,6 +214,8 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
                 "arch": arch,
                 "vendor": vendor,
                 "install_time": install_time,
+                "installation": installation,
+                "source_rpm": source_rpm,
                 "desktop_id": desktop_id,
                 "icon": icon,
                 "exec": exec_line,

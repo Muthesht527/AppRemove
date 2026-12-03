@@ -4,7 +4,10 @@ from typing import List, Dict, Any, Optional
 from PySide6.QtCore import (
     QAbstractListModel, QModelIndex, Qt, QObject, Signal, Slot, Property
 )
+from PySide6.QtGui import QGuiApplication
 from .detector import detect_all_applications, filter_applications, get_application_sources
+from .uninstall import build_uninstall_command
+from .related import find_related_packages
 
 
 class ApplicationModel(QAbstractListModel):
@@ -174,3 +177,41 @@ class ApplicationModel(QAbstractListModel):
             if app.get('package_id') == package_id:
                 return i
         return -1
+
+    @Slot(int, result=str)
+    def uninstallCommand(self, row: int) -> str:
+        """Return the copy-paste command that removes this application."""
+        if 0 <= row < len(self._filtered_applications):
+            return build_uninstall_command(self._filtered_applications[row])
+        return ''
+
+    @Slot(int, result='QVariantList')
+    def relatedPackages(self, row: int) -> List[Dict[str, Any]]:
+        """Return sibling applications built from the same source package."""
+        if 0 <= row < len(self._filtered_applications):
+            return find_related_packages(
+                self._filtered_applications[row], self._all_applications
+            )
+        return []
+
+    @Slot(int, 'QVariantList', result=str)
+    def uninstallCommandWith(self, row: int, extra_packages: list) -> str:
+        """Command including user-selected related packages.
+
+        Only packages actually reported by :meth:`relatedPackages` are
+        accepted, so the extra list can never introduce arbitrary names.
+        """
+        if not (0 <= row < len(self._filtered_applications)):
+            return ''
+        app = self._filtered_applications[row]
+        allowed = {
+            item.get('name')
+            for item in find_related_packages(app, self._all_applications)
+        }
+        extras = [str(name) for name in extra_packages if str(name) in allowed]
+        return build_uninstall_command(app, extras)
+
+    @Slot(str)
+    def copyText(self, text: str):
+        """Copy text to the system clipboard (used by the detail sheet)."""
+        QGuiApplication.clipboard().setText(text)

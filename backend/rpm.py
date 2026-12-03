@@ -10,10 +10,11 @@ def detect_rpm_packages() -> List[Dict[str, Any]]:
     Detect installed RPM packages using rpm command.
     Returns list of dicts with package information.
     """
-    # Query format: name, version, release, arch, size, summary, install time
+    # Query format: name, version, release, arch, size, summary,
+    # install time, vendor, source RPM
     query_format = (
         '%{NAME}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t'
-        '%{SIZE}\\t%{SUMMARY}\\t%{INSTALLTIME}\\t%{VENDOR}\\n'
+        '%{SIZE}\\t%{SUMMARY}\\t%{INSTALLTIME}\\t%{VENDOR}\\t%{SOURCERPM}\\n'
     )
     
     try:
@@ -33,8 +34,9 @@ def detect_rpm_packages() -> List[Dict[str, Any]]:
             if not line:
                 continue
             parts = line.split('\t')
-            if len(parts) >= 7:
+            if len(parts) >= 8:
                 name, version, release, arch, size_str, summary, install_time, vendor = parts[:8]
+                source_rpm = parts[8] if len(parts) > 8 else ''
                 
                 # Parse size (in bytes)
                 try:
@@ -58,6 +60,7 @@ def detect_rpm_packages() -> List[Dict[str, Any]]:
                     'summary': summary if summary != '(none)' else '',
                     'install_time': install_time_int,
                     'vendor': vendor if vendor != '(none)' else '',
+                    'source_rpm': source_rpm if source_rpm != '(none)' else '',
                     'source': 'rpm',
                     'package_id': name,
                 })

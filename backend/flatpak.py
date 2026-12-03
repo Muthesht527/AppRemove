@@ -25,14 +25,17 @@ def detect_flatpak_apps() -> List[Dict[str, Any]]:
         
         apps = []
         lines = result.stdout.strip().split('\n')
-        if len(lines) < 2:  # Header + at least one app
+        if not lines or not lines[0].strip():
             return []
-        
-        # Skip header line
-        for line in lines[1:]:
+
+        # `--columns` output has no header, but accept one if a future
+        # flatpak version prints it.
+        for line in lines:
             if not line.strip():
                 continue
             parts = line.split('\t')
+            if parts[0].strip().lower() == 'application':
+                continue
             if len(parts) >= 6:
                 app_id, name, version, branch, origin, installation = parts[:6]
                 
@@ -85,8 +88,8 @@ def get_flatpak_details(app_id: str) -> Dict[str, Any]:
                     value = value.strip()
                     details[key] = value
         
-        # Parse size if available
-        size_str = details.get('size', '0')
+        # Parse size if available. `flatpak info` calls it "Installed Size".
+        size_str = details.get('installed_size', details.get('size', '0'))
         try:
             # Handle sizes like "123.4 MB" or "1.2 GB"
             if 'MB' in size_str:
