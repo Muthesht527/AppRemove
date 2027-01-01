@@ -1,26 +1,16 @@
 """Desktop-entry based application detection.
 
 Groups installed packages into user-facing applications by reading
-freedesktop .desktop files, which every GUI application installs.
+freedesktop .desktop files, which every GUI application installs. Package
+ownership and metadata come from the registered package-manager adapters.
 """
 
 import configparser
 import os
-import re
-import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
-from .rpm import detect_rpm_packages
-from .flatpak import detect_flatpak_apps
-
-
-# Regex to find a flatpak application ID in an Exec line:
-#   flatpak run org.example.App
-#   /usr/bin/flatpak run --branch=stable org.example.App
-_FLATPAK_ID_RE = re.compile(
-    r"flatpak\s+run\b[^;&|]*(?:^|\s)((?:[A-Za-z0-9_]+\.)+[A-Za-z0-9_]+)"
-)
+from .package_managers import available_managers, source_label
 
 
 def _data_home() -> Path:
@@ -30,19 +20,20 @@ def _data_home() -> Path:
 def _application_directories() -> List[Path]:
     """Return application directories in precedence order (user first)."""
     candidates: List[Path] = [
-        _data_home() / "applications",
+        Path.home() / ".local" / "share" / "applications",
         Path.home() / ".local" / "share" / "flatpak" / "exports" / "share" / "applications",
+        Path.home() / ".local" / "share" / "snapd" / "desktop" / "applications",
     ]
 
     data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
-    for d in data_dirs.split(":"):
-        if d:
-            candidates.append(Path(d) / "applications")
+    for directory in data_dirs.split(":"):
+        if directory:
+            candidates.append(Path(directory) / "applications")
 
     candidates.extend([
         Path("/usr/local/share/applications"),
-        Path("/usr/share/applications"),
         Path("/var/lib/flatpak/exports/share/applications"),
+        Path("/var/lib/snapd/desktop/applications"),
     ])
 
     seen = set()
@@ -106,42 +97,12 @@ def _desktop_id(path: Path, root: Path) -> str:
     return str(relative.with_suffix("")).replace(os.sep, "-")
 
 
-def _rpm_owner(path: Path) -> Optional[str]:
-    """Return the RPM package owning a file, if any."""
-    try:
-        result = subprocess.run(
-            ["rpm", "-qf", "--qf", "%{NAME}", str(path)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    owner = result.stdout.strip()
-    return owner or None
-
-
-def _flatpak_id_from_exec(exec_line: str, path: Path) -> Optional[str]:
-    match = _FLATPAK_ID_RE.search(exec_line)
-    if match:
-        return match.group(1)
-    # Flatpak desktop files are usually named after the application ID.
-    stem = path.stem
-    if "." in stem and not stem.startswith("org.freedesktop."):
-        parent = str(path)
-        if "flatpak" in parent:
-            return stem
-    if "flatpak" in str(path):
-        return stem
-    return None
-
-
 def detect_desktop_applications() -> List[Dict[str, Any]]:
     """Detect user-facing applications from .desktop entries."""
-    rpm_packages = {pkg["name"]: pkg for pkg in detect_rpm_packages()}
-    flatpak_apps = {app["app_id"]: app for app in detect_flatpak_apps()}
+    managers = available_managers()
+    packages_by_manager = {
+        manager.id: manager.detect_packages() for manager in managers
+    }
 
     seen = set()
     apps: List[Dict[str, Any]] = []
@@ -158,45 +119,51 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
             comment = entry.get("Comment", "").strip()
             icon = entry.get("Icon", "").strip()
 
-            flatpak_id = _flatpak_id_from_exec(exec_line, path)
-            source = "rpm"
+            manager = None
             package_id = ""
-            version = ""
-            size = 0
-            summary = comment
-            arch = ""
-            vendor = ""
-            install_time = 0
-            installation = ""
-            source_rpm = ""
-
-            if flatpak_id:
-                source = "flatpak"
-                package_id = flatpak_id
-                fp = flatpak_apps.get(flatpak_id)
-                if fp:
-                    version = fp.get("version", "")
-                    size = fp.get("size", 0)
-                    summary = fp.get("summary", "") or comment
-                    installation = fp.get("installation", "")
-                if not name:
-                    name = flatpak_id
-            else:
-                owner = _rpm_owner(path)
+            for candidate in managers:
+                owner = candidate.resolve_owner(
+                    path,
+                    entry,
+                    packages_by_manager.get(candidate.id, {}),
+                    desktop_id,
+                )
                 if owner:
+                    manager = candidate
                     package_id = owner
-                    pkg = rpm_packages.get(owner)
-                    if pkg:
-                        version = pkg.get("version", "")
-                        size = pkg.get("size", 0)
-                        summary = pkg.get("summary", "") or comment
-                        arch = pkg.get("arch", "")
-                        vendor = pkg.get("vendor", "")
-                        install_time = pkg.get("install_time", 0)
-                        source_rpm = pkg.get("source_rpm", "")
-                else:
-                    source = "local"
-                    package_id = desktop_id
+                    break
+
+            if manager is not None:
+                source = manager.id
+                pkg = manager.metadata_for(
+                    package_id,
+                    path,
+                    entry,
+                    packages_by_manager.get(source, {}),
+                )
+                version = pkg.get("version", "")
+                size = pkg.get("size", 0)
+                summary = pkg.get("summary", "") or comment
+                arch = pkg.get("arch", "")
+                vendor = pkg.get("vendor", "")
+                install_time = pkg.get("install_time", 0)
+                installation = pkg.get("installation", "")
+                source_package = pkg.get("source_package", "")
+                location = pkg.get("location", "")
+                if not name:
+                    name = pkg.get("name") or package_id
+            else:
+                source = "local"
+                package_id = desktop_id
+                version = ""
+                size = 0
+                summary = comment
+                arch = ""
+                vendor = ""
+                install_time = 0
+                installation = ""
+                source_package = ""
+                location = ""
 
             key = (desktop_id, source)
             if key in seen:
@@ -208,6 +175,7 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
                 "name": name or package_id,
                 "version": version,
                 "source": source,
+                "source_label": source_label(source),
                 "package_id": package_id,
                 "size": size,
                 "summary": summary,
@@ -215,12 +183,23 @@ def detect_desktop_applications() -> List[Dict[str, Any]]:
                 "vendor": vendor,
                 "install_time": install_time,
                 "installation": installation,
-                "source_rpm": source_rpm,
+                "source_package": source_package,
                 "desktop_id": desktop_id,
                 "icon": icon,
                 "exec": exec_line,
                 "desktop_file": str(path),
+                "location": location,
             })
+
+    matched = {(app["source"], app["package_id"]) for app in apps}
+    for manager in managers:
+        manager_packages = packages_by_manager.get(manager.id, {})
+        matched_ids = {
+            package_id
+            for source, package_id in matched
+            if source == manager.id
+        }
+        apps.extend(manager.unlisted_applications(manager_packages, matched_ids))
 
     apps.sort(key=lambda item: item.get("name", "").lower())
     return apps

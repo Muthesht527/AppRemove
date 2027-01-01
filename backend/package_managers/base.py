@@ -1,0 +1,107 @@
+"""Common interface implemented by every package-manager adapter.
+
+The core application only talks to this interface. Adding a distribution or
+package manager means adding one adapter here, not editing the UI or detector.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class PackageManager(ABC):
+    """Base class for a native package-manager integration."""
+
+    #: Stable identifier used by the model, UI filters and settings.
+    id: str = ""
+    #: Human-readable label shown in badges and filters.
+    display_name: str = ""
+    #: Binary that must exist for this adapter to be usable.
+    executable: str = ""
+    #: Validation pattern for package identifiers accepted from app data.
+    package_pattern: str = r"^[A-Za-z0-9][A-Za-z0-9@._+-]*$"
+
+    def is_available(self) -> bool:
+        """Return True when this package manager exists on this system."""
+        return bool(shutil.which(self.executable)) if self.executable else True
+
+    def is_valid_package_name(self, package_id: str) -> bool:
+        return bool(re.fullmatch(self.package_pattern, package_id or ""))
+
+    @abstractmethod
+    def detect_packages(self) -> Dict[str, Dict[str, Any]]:
+        """Return installed package metadata keyed by package identifier.
+
+        The metadata dict uses the common fields: ``name``, ``version``,
+        ``size`` (bytes), ``summary``, ``arch``, ``vendor``, ``install_time``
+        and ``source_package``.
+        """
+
+    def resolve_owner(
+        self,
+        path: Path,
+        entry: Dict[str, str],
+        packages: Dict[str, Dict[str, Any]],
+        desktop_id: str,
+    ) -> Optional[str]:
+        """Return the package id owning a .desktop file, if any.
+
+        ``packages`` is the result of :meth:`detect_packages` for this adapter.
+        Adapters that can match without asking a package database (Flatpak,
+        Snap) override this; native teams use :meth:`owner_of_file`.
+        """
+        owner = self.owner_of_file(path)
+        if owner and owner in packages:
+            return owner
+        return None
+
+    def owner_of_file(self, path: Path) -> Optional[str]:
+        """Return the package owning *path*, or None."""
+        return None
+
+    def metadata_for(
+        self,
+        package_id: str,
+        path: Path,
+        entry: Dict[str, str],
+        packages: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Return metadata for an owned desktop entry.
+
+        Native package managers already provide complete data in
+        :meth:`detect_packages`; AppImage overrides this to enrich from the
+        desktop file and filesystem.
+        """
+        return packages.get(package_id, {})
+
+    def unlisted_applications(
+        self,
+        packages: Dict[str, Dict[str, Any]],
+        matched_ids: set,
+    ) -> List[Dict[str, Any]]:
+        """Return applications that have no .desktop entry.
+
+        Most package-manager apps always have desktop entries; AppImage files
+        without one are still launchable and should appear in the list.
+        """
+        return []
+
+    def removal_argv(
+        self,
+        app: Dict[str, Any],
+        extra_packages: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Return an argument list for the copy-paste removal command, or []."""
+        return []
+
+    def related_packages(
+        self,
+        app: Dict[str, Any],
+        all_apps: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Return sibling applications built from the same source package."""
+        return []

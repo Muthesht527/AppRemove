@@ -1,0 +1,124 @@
+"""Pacman detection and removal for Arch-based distributions."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..command import run_command
+from .base import PackageManager
+
+
+_SIZE_UNITS = {
+    "B": 1,
+    "KiB": 1024,
+    "MiB": 1024 ** 2,
+    "GiB": 1024 ** 3,
+    "TiB": 1024 ** 4,
+}
+
+
+def _parse_size(value: str) -> int:
+    match = re.match(r"([0-9.]+)\s*([A-Za-z]+)", value.strip())
+    if not match:
+        return 0
+    try:
+        amount = float(match.group(1))
+    except ValueError:
+        return 0
+    unit = match.group(2)
+    return int(amount * _SIZE_UNITS.get(unit, 0))
+
+
+def _parse_install_time(value: str) -> int:
+    # pacman -Qi prints e.g. "Tue 15 Oct 2024 10:00:00 AM IST".
+    # Drop the trailing timezone abbreviation and parse in C locale.
+    words = value.strip().split()
+    if len(words) < 6:
+        return 0
+    try:
+        parsed = dt.datetime.strptime(
+            " ".join(words[:6]), "%a %d %b %Y %I:%M:%S %p"
+        )
+        return int(parsed.timestamp())
+    except ValueError:
+        return 0
+
+
+def _query_packages() -> List[Dict[str, Any]]:
+    result = run_command(["pacman", "-Qi"], timeout=30)
+    if result is None or result.returncode != 0:
+        return []
+
+    packages: List[Dict[str, Any]] = []
+    block: Dict[str, str] = {}
+
+    def flush():
+        if not block.get("Name"):
+            return
+        name = block["Name"]
+        packages.append({
+            "id": f"pacman:{name}",
+            "name": name,
+            "version": block.get("Version", ""),
+            "arch": block.get("Architecture", ""),
+            "size": _parse_size(block.get("Installed Size", "")),
+            "summary": block.get("Description", ""),
+            "install_time": _parse_install_time(block.get("Install Date", "")),
+            "vendor": block.get("Packager", ""),
+            "source_package": "",
+            "source": "pacman",
+            "package_id": name,
+        })
+
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            flush()
+            block = {}
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        block[key.strip()] = value.strip()
+    flush()
+    return packages
+
+
+class PacmanManager(PackageManager):
+    id = "pacman"
+    display_name = "Pacman"
+    executable = "pacman"
+    package_pattern = r"^[A-Za-z0-9][A-Za-z0-9@._+-]*$"
+
+    def detect_packages(self) -> Dict[str, Dict[str, Any]]:
+        return {pkg["name"]: pkg for pkg in _query_packages()}
+
+    def owner_of_file(self, path: Path) -> Optional[str]:
+        result = run_command(["pacman", "-Qoq", str(path)], timeout=10)
+        if result is not None and result.returncode == 0:
+            owner = result.stdout.strip()
+            if owner:
+                return owner
+        result = run_command(["pacman", "-Qo", str(path)], timeout=10)
+        if result is None or result.returncode != 0:
+            return None
+        # Output: "/path is owned by package-name 1.2.3-1"
+        text = result.stdout.strip()
+        marker = " is owned by "
+        if marker not in text:
+            return None
+        tokens = text.split(marker, 1)[1].split()
+        return tokens[0] if tokens else None
+
+    def removal_argv(
+        self,
+        app: Dict[str, Any],
+        extra_packages: Optional[List[str]] = None,
+    ) -> List[str]:
+        packages = [app["package_id"]]
+        for extra in extra_packages or []:
+            if extra not in packages:
+                packages.append(extra)
+        return ["sudo", "pacman", "-R"] + packages

@@ -11,6 +11,7 @@ from PySide6.QtCore import QUrl, QCoreApplication, QSize, Qt
 
 from backend.model import ApplicationModel
 from backend.settings import Settings, get_settings
+from backend.theme import apply_theme
 
 
 class IconProvider(QQuickImageProvider):
@@ -74,7 +75,12 @@ def main():
     engine.addImageProvider("appicon", IconProvider())
 
     # Expose global settings instance to QML
-    engine.rootContext().setContextProperty("appSettings", get_settings())
+    settings = get_settings()
+    engine.rootContext().setContextProperty("appSettings", settings)
+
+    # Apply the saved colour scheme and keep it in sync with the setting.
+    apply_theme(settings.theme)
+    settings.themeChanged.connect(apply_theme)
 
     # Locate Main.qml
     base_dir = Path(__file__).parent

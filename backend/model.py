@@ -6,6 +6,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QGuiApplication
 from .detector import filter_applications
+from .package_managers import source_label
 from .uninstall import build_uninstall_command
 from .related import find_related_packages
 from .worker import DetectionManager
@@ -29,6 +30,7 @@ class ApplicationModel(QAbstractListModel):
     ExecRole = Qt.UserRole + 12
     DesktopIdRole = Qt.UserRole + 13
     DesktopFileRole = Qt.UserRole + 14
+    SourceLabelRole = Qt.UserRole + 15
     
     # Signals
     searchTextChanged = Signal(str)
@@ -43,8 +45,11 @@ class ApplicationModel(QAbstractListModel):
         self._all_applications: List[Dict[str, Any]] = []
         self._filtered_applications: List[Dict[str, Any]] = []
         self._search_text: str = ''
-        self._source_filter: str = 'all'  # 'all', 'rpm', 'flatpak'
+        self._source_filter: str = 'all'
         self._sources: List[str] = ['all']
+        self._source_filters: List[Dict[str, str]] = [
+            {'value': 'all', 'label': 'All'}
+        ]
         self._loading: bool = False
         self._error: str = ''
         
@@ -73,6 +78,7 @@ class ApplicationModel(QAbstractListModel):
             self.ExecRole: b'exec',
             self.DesktopIdRole: b'desktopId',
             self.DesktopFileRole: b'desktopFile',
+            self.SourceLabelRole: b'sourceLabel',
         }
     
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -112,6 +118,8 @@ class ApplicationModel(QAbstractListModel):
             return app.get('desktop_id', '')
         elif role == self.DesktopFileRole:
             return app.get('desktop_file', '')
+        elif role == self.SourceLabelRole:
+            return app.get('source_label', '')
         
         return None
     
@@ -140,6 +148,10 @@ class ApplicationModel(QAbstractListModel):
     @Property(list, notify=sourcesChanged)
     def sources(self) -> list:
         return self._sources
+
+    @Property(list, notify=sourcesChanged)
+    def sourceFilters(self) -> list:
+        return self._source_filters
     
     @Property(int, notify=countChanged)
     def count(self) -> int:
@@ -183,6 +195,11 @@ class ApplicationModel(QAbstractListModel):
         self.beginResetModel()
         self._all_applications = apps
         self._sources = sources
+        self._source_filters = [{'value': 'all', 'label': 'All'}] + [
+            {'value': source_id, 'label': source_label(source_id)}
+            for source_id in sources
+            if source_id != 'all'
+        ]
         # Rebuild filtered after updating all_applications
         self._filtered_applications = filter_applications(
             self._all_applications,
@@ -217,6 +234,26 @@ class ApplicationModel(QAbstractListModel):
                 return i
         return -1
     
+    @Slot(str, result=int)
+    def findFirstByLetter(self, letter: str) -> int:
+        """Return the first row whose name starts with *letter*.
+
+        ``#`` matches names that do not begin with an ASCII letter.
+        Returns -1 when nothing matches.
+        """
+        wanted = letter.strip().upper()
+        for i, app in enumerate(self._filtered_applications):
+            name = (app.get('name') or '').strip()
+            if not name:
+                continue
+            first = name[0].upper()
+            if wanted == '#':
+                if not ('A' <= first <= 'Z'):
+                    return i
+            elif first == wanted:
+                return i
+        return -1
+
     @Slot(int, result=str)
     def uninstallCommand(self, row: int) -> str:
         """Return the copy-paste command that removes this application."""

@@ -12,8 +12,7 @@ SETTINGS_FILE = SETTINGS_DIR / "settings.json"
 
 DEFAULTS: Dict[str, Any] = {
     "theme": "system",          # "system", "light", "dark"
-    "defaultSourceFilter": "all",  # "all", "rpm", "flatpak"
-    "confirmBeforeCopy": True,
+    "defaultSourceFilter": "all",  # "all", "rpm", "flatpak", "local"
     "showVersion": True,
     "showSize": True,
     "showSource": True,
@@ -28,7 +27,6 @@ class Settings(QObject):
 
     themeChanged = Signal(str)
     defaultSourceFilterChanged = Signal(str)
-    confirmBeforeCopyChanged = Signal(bool)
     showVersionChanged = Signal(bool)
     showSizeChanged = Signal(bool)
     showSourceChanged = Signal(bool)
@@ -84,17 +82,6 @@ class Settings(QObject):
         if self._data["defaultSourceFilter"] != value:
             self._data["defaultSourceFilter"] = value
             self.defaultSourceFilterChanged.emit(value)
-            self._save()
-
-    @Property(bool, notify=confirmBeforeCopyChanged)
-    def confirmBeforeCopy(self) -> bool:
-        return self._data["confirmBeforeCopy"]
-
-    @confirmBeforeCopy.setter
-    def confirmBeforeCopy(self, value: bool):
-        if self._data["confirmBeforeCopy"] != value:
-            self._data["confirmBeforeCopy"] = value
-            self.confirmBeforeCopyChanged.emit(value)
             self._save()
 
     @Property(bool, notify=showVersionChanged)

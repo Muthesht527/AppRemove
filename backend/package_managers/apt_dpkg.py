@@ -1,0 +1,103 @@
+"""APT/DPKG detection and removal for Debian-based distributions."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from ..command import run_command
+from .base import PackageManager
+
+
+_QUERY_WITH_SUMMARY = (
+    "${Package}\t${Version}\t${Architecture}\t${Installed-Size}\t"
+    "${binary:Summary}\t${Status}\n"
+)
+_QUERY_BASIC = (
+    "${Package}\t${Version}\t${Architecture}\t${Installed-Size}\t${Status}\n"
+)
+
+
+def _query_packages() -> List[Dict[str, Any]]:
+    result = run_command(
+        ["dpkg-query", "-W", "-f", _QUERY_WITH_SUMMARY], timeout=30
+    )
+    has_summary = result is not None and result.returncode == 0
+    if not has_summary:
+        result = run_command(["dpkg-query", "-W", "-f", _QUERY_BASIC], timeout=30)
+    if result is None or result.returncode != 0:
+        return []
+
+    packages: List[Dict[str, Any]] = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if has_summary:
+            if len(parts) < 6:
+                continue
+            name, version, arch, installed_kb, summary, status = parts[:6]
+        else:
+            if len(parts) < 5:
+                continue
+            name, version, arch, installed_kb, status = parts[:5]
+            summary = ""
+        if "installed" not in status.split():
+            continue
+        try:
+            size = int(installed_kb) * 1024
+        except ValueError:
+            size = 0
+        packages.append({
+            "id": f"deb:{name}",
+            "name": name,
+            "version": version,
+            "arch": arch,
+            "size": size,
+            "summary": summary,
+            "install_time": 0,
+            "vendor": "",
+            "source_package": "",
+            "source": "deb",
+            "package_id": name,
+        })
+    return packages
+
+
+class DebManager(PackageManager):
+    id = "deb"
+    display_name = "APT/DEB"
+    executable = "dpkg-query"
+    package_pattern = r"^[a-z0-9][a-z0-9+.-]*$"
+
+    def detect_packages(self) -> Dict[str, Dict[str, Any]]:
+        return {pkg["name"]: pkg for pkg in _query_packages()}
+
+    def owner_of_file(self, path: Path) -> Optional[str]:
+        result = run_command(["dpkg-query", "-S", str(path)], timeout=10)
+        if result is None or result.returncode != 0:
+            return None
+        for line in result.stdout.splitlines():
+            if ": " not in line:
+                continue
+            owners_part = line.split(": ", 1)[0]
+            for owner in owners_part.split(","):
+                owner = owner.strip()
+                if owner and "/" not in owner:
+                    return owner
+        return None
+
+    def removal_argv(
+        self,
+        app: Dict[str, Any],
+        extra_packages: Optional[List[str]] = None,
+    ) -> List[str]:
+        tool = "apt" if shutil.which("apt") else "apt-get"
+        if not shutil.which(tool):
+            return []
+        packages = [app["package_id"]]
+        for extra in extra_packages or []:
+            if extra not in packages:
+                packages.append(extra)
+        return ["sudo", tool, "remove"] + packages
