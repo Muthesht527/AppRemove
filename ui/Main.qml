@@ -14,14 +14,174 @@ Kirigami.ApplicationWindow {
         id: appModel
     }
 
+    // Apply theme from settings
     Component.onCompleted: {
         raise()
         requestActivate()
+        Kirigami.Theme.colorScheme = appSettings.theme === "dark" ? Kirigami.Theme.Dark :
+                                     appSettings.theme === "light" ? Kirigami.Theme.Light :
+                                                                     Kirigami.Theme.System
+    }
+
+    // Global drawer with settings
+    globalDrawer: Kirigami.GlobalDrawer {
+
+        Kirigami.Page {
+            title: qsTr("Settings")
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.largeSpacing
+
+                // Theme
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: qsTr("Theme")
+                        Layout.fillWidth: true
+                        Kirigami.FormData.isSection: true
+                    }
+
+                    ComboBox {
+                        id: themeCombo
+                        Layout.fillWidth: true
+                        model: [
+                            { name: qsTr("System"), value: "system" },
+                            { name: qsTr("Light"), value: "light" },
+                            { name: qsTr("Dark"), value: "dark" }
+                        ]
+                        currentIndex: themeCombo.model.indexOf(themeCombo.model.find(appSettings.theme))
+                        onActivated: appSettings.theme = themeCombo.model[themeCombo.currentIndex].value
+                    }
+                }
+
+                // Default source filter
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: qsTr("Default source filter")
+                        Layout.fillWidth: true
+                        Kirigami.FormData.isSection: true
+                    }
+
+                    ComboBox {
+                        id: sourceFilterCombo
+                        Layout.fillWidth: true
+                        model: [
+                            { name: qsTr("All"), value: "all" },
+                            { name: qsTr("RPM"), value: "rpm" },
+                            { name: qsTr("Flatpak"), value: "flatpak" }
+                        ]
+                        currentIndex: sourceFilterCombo.model.indexOf(sourceFilterCombo.model.find(appSettings.defaultSourceFilter))
+                        onActivated: appSettings.defaultSourceFilter = sourceFilterCombo.model[sourceFilterCombo.currentIndex].value
+                    }
+                }
+
+                // Toggle options
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: qsTr("Display options")
+                        Layout.fillWidth: true
+                        Kirigami.FormData.isSection: true
+                    }
+
+                    Switch {
+                        text: qsTr("Show version")
+                        checked: appSettings.showVersion
+                        onToggled: appSettings.showVersion = checked
+                        Kirigami.FormData.label: qsTr("Show version")
+                    }
+
+                    Switch {
+                        text: qsTr("Show size")
+                        checked: appSettings.showSize
+                        onToggled: appSettings.showSize = checked
+                        Kirigami.FormData.label: qsTr("Show size")
+                    }
+
+                    Switch {
+                        text: qsTr("Show source")
+                        checked: appSettings.showSource
+                        onToggled: appSettings.showSource = checked
+                        Kirigami.FormData.label: qsTr("Show source")
+                    }
+
+                    Switch {
+                        text: qsTr("Show install date")
+                        checked: appSettings.showInstallDate
+                        onToggled: appSettings.showInstallDate = checked
+                        Kirigami.FormData.label: qsTr("Install date")
+                    }
+                }
+
+                // Behavior
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: qsTr("Behavior")
+                        Layout.fillWidth: true
+                        Kirigami.FormData.isSection: true
+                    }
+
+                    Switch {
+                        text: qsTr("Confirm before copying uninstall command")
+                        checked: appSettings.confirmBeforeCopy
+                        onToggled: appSettings.confirmBeforeCopy = checked
+                        Kirigami.FormData.label: qsTr("Confirm copy")
+                    }
+
+                    Switch {
+                        text: qsTr("Auto-refresh list after uninstall")
+                        checked: appSettings.autoRefreshAfterUninstall
+                        onToggled: appSettings.autoRefreshAfterUninstall = checked
+                        Kirigami.FormData.label: qsTr("Auto-refresh")
+                    }
+                }
+
+                // About
+                Kirigami.FormLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        text: qsTr("About")
+                        Layout.fillWidth: true
+                        Kirigami.FormData.isSection: true
+                    }
+
+                    Label {
+                        text: qsTr("AppRemove %1").arg(Qt.applicationVersion)
+                        Layout.fillWidth: true
+                        Kirigami.FormData.label: qsTr("Version")
+                    }
+
+                    Label {
+                        text: qsTr("Linux application manager & intelligent uninstaller")
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        Kirigami.FormData.label: qsTr("Description")
+                    }
+                }
+            }
+        }
     }
 
     pageStack.initialPage: Kirigami.Page {
         id: appPage
         title: qsTr("Applications")
+
+        actions: [
+            Kirigami.Action {
+                text: qsTr("Settings")
+                icon.name: "preferences-system"
+                onTriggered: globalDrawer.open()
+            }
+        ]
 
         property var selectedApp: ({})
         property var selectedRelated: []
@@ -92,7 +252,7 @@ Kirigami.ApplicationWindow {
                     id: sourceFilter
                     Layout.preferredWidth: 150
                     model: appModel.sources
-                    currentIndex: 0
+                    currentIndex: sourceFilter.model.indexOf(sourceFilter.model.find(appSettings.defaultSourceFilter))
                     onCurrentTextChanged: appModel.sourceFilter = currentText
                 }
             }
@@ -101,11 +261,18 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
             }
 
-            Label {
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("%1 applications").arg(appModel.count)
-                font: Kirigami.Theme.smallFont
-                color: Kirigami.Theme.disabledTextColor
+                Label {
+                    Layout.fillWidth: true
+                    text: appModel.loading ? qsTr("Loading applications...") : qsTr("%1 applications").arg(appModel.count)
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                BusyIndicator {
+                    running: appModel.loading
+                    Layout.alignment: Qt.AlignRight
+                }
             }
 
             ListView {
@@ -158,7 +325,8 @@ Kirigami.ApplicationWindow {
                                 }
 
                                 Label {
-                                    text: model.version
+                                    text: appSettings.showVersion ? model.version : ""
+                                    visible: appSettings.showVersion && model.version.length > 0
                                     font: Kirigami.Theme.smallFont
                                     color: Kirigami.Theme.disabledTextColor
                                 }
@@ -191,8 +359,9 @@ Kirigami.ApplicationWindow {
                                 }
 
                                 Label {
+                                    text: appSettings.showSource ? model.packageId : ""
+                                    visible: appSettings.showSource && model.packageId.length > 0
                                     Layout.fillWidth: true
-                                    text: model.packageId
                                     font: Kirigami.Theme.smallFont
                                     color: Kirigami.Theme.disabledTextColor
                                     elide: Text.ElideRight
@@ -211,7 +380,10 @@ Kirigami.ApplicationWindow {
 
                         Label {
                             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                            text: model.size > 0 ? appPage.formatSize(model.size) : qsTr("Unknown size")
+                            text: appSettings.showSize
+                                  ? (model.size > 0 ? appPage.formatSize(model.size) : qsTr("Unknown size"))
+                                  : ""
+                            visible: appSettings.showSize
                             font: Kirigami.Theme.smallFont
                             color: Kirigami.Theme.disabledTextColor
                         }
@@ -227,7 +399,7 @@ Kirigami.ApplicationWindow {
                 verticalAlignment: Qt.AlignVCenter
                 text: qsTr("No applications found")
                 color: Kirigami.Theme.disabledTextColor
-                visible: appModel.count === 0
+                visible: !appModel.loading && appModel.count === 0
             }
         }
 
@@ -293,17 +465,20 @@ Kirigami.ApplicationWindow {
                         text: qsTr("Version")
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.disabledTextColor
+                        visible: appSettings.showVersion
                     }
                     Label {
                         Layout.fillWidth: true
                         text: appPage.selectedApp.version || qsTr("Unknown")
                         elide: Text.ElideRight
+                        visible: appSettings.showVersion
                     }
 
                     Label {
                         text: qsTr("Source")
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.disabledTextColor
+                        visible: appSettings.showSource
                     }
                     Label {
                         Layout.fillWidth: true
@@ -311,12 +486,14 @@ Kirigami.ApplicationWindow {
                               ? qsTr("RPM package")
                               : appPage.selectedApp.source === "flatpak" ? qsTr("Flatpak") : qsTr("Local entry")
                         elide: Text.ElideRight
+                        visible: appSettings.showSource
                     }
 
                     Label {
                         text: qsTr("Size")
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.disabledTextColor
+                        visible: appSettings.showSize
                     }
                     Label {
                         Layout.fillWidth: true
@@ -324,17 +501,20 @@ Kirigami.ApplicationWindow {
                               ? appPage.formatSize(appPage.selectedApp.size)
                               : qsTr("Unknown")
                         elide: Text.ElideRight
+                        visible: appSettings.showSize
                     }
 
                     Label {
                         text: qsTr("Installed")
                         font: Kirigami.Theme.smallFont
                         color: Kirigami.Theme.disabledTextColor
+                        visible: appSettings.showInstallDate
                     }
                     Label {
                         Layout.fillWidth: true
                         text: appPage.formatDate(appPage.selectedApp.install_time)
                         elide: Text.ElideRight
+                        visible: appSettings.showInstallDate
                     }
 
                     Label {
@@ -455,14 +635,20 @@ Kirigami.ApplicationWindow {
                         icon.name: "edit-copy"
                         enabled: appPage.selectedCommand.length > 0
                         onClicked: {
-                            appModel.copyText(appPage.selectedCommand)
-                            copiedLabel.visible = true
+                            if (appSettings.confirmBeforeCopy) {
+                                appModel.copyText(appPage.selectedCommand)
+                                copiedLabel.visible = true
+                            } else {
+                                appModel.copyText(appPage.selectedCommand)
+                                copiedLabel.visible = true
+                            }
                         }
                     }
 
                     Button {
                         text: qsTr("Refresh list")
                         icon.name: "view-refresh"
+                        enabled: !appModel.loading
                         onClicked: {
                             appModel.refresh()
                             detailsDialog.close()

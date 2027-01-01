@@ -5,9 +5,10 @@ from PySide6.QtCore import (
     QAbstractListModel, QModelIndex, Qt, QObject, Signal, Slot, Property
 )
 from PySide6.QtGui import QGuiApplication
-from .detector import detect_all_applications, filter_applications, get_application_sources
+from .detector import filter_applications
 from .uninstall import build_uninstall_command
 from .related import find_related_packages
+from .worker import DetectionManager
 
 
 class ApplicationModel(QAbstractListModel):
@@ -34,6 +35,8 @@ class ApplicationModel(QAbstractListModel):
     sourceFilterChanged = Signal(str)
     sourcesChanged = Signal(list)
     countChanged = Signal(int)
+    loadingChanged = Signal(bool)
+    errorChanged = Signal(str)
     
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -41,7 +44,15 @@ class ApplicationModel(QAbstractListModel):
         self._filtered_applications: List[Dict[str, Any]] = []
         self._search_text: str = ''
         self._source_filter: str = 'all'  # 'all', 'rpm', 'flatpak'
-        self._sources: List[str] = []
+        self._sources: List[str] = ['all']
+        self._loading: bool = False
+        self._error: str = ''
+        
+        # Detection manager
+        self._detection_manager = DetectionManager(self)
+        self._detection_manager.detectionStarted.connect(self._on_detection_started)
+        self._detection_manager.detectionFinished.connect(self._on_detection_finished)
+        self._detection_manager.detectionError.connect(self._on_detection_error)
         
         # Load initial data
         self.refresh()
@@ -134,6 +145,14 @@ class ApplicationModel(QAbstractListModel):
     def count(self) -> int:
         return len(self._filtered_applications)
     
+    @Property(bool, notify=loadingChanged)
+    def loading(self) -> bool:
+        return self._loading
+    
+    @Property(str, notify=errorChanged)
+    def error(self) -> str:
+        return self._error
+    
     def _rebuild_filtered(self):
         """Rebuild filtered list and notify views."""
         new_filtered = filter_applications(
@@ -149,10 +168,21 @@ class ApplicationModel(QAbstractListModel):
     
     @Slot()
     def refresh(self):
-        """Reload applications from all sources."""
+        """Reload applications from all sources (async)."""
+        self._error = ''
+        self.errorChanged.emit('')
+        self._detection_manager.start_detection()
+    
+    @Slot()
+    def _on_detection_started(self):
+        self._loading = True
+        self.loadingChanged.emit(True)
+    
+    @Slot(list, list)
+    def _on_detection_finished(self, apps: List[Dict[str, Any]], sources: List[str]):
         self.beginResetModel()
-        self._all_applications = detect_all_applications()
-        self._sources = ['all'] + get_application_sources(self._all_applications)
+        self._all_applications = apps
+        self._sources = sources
         # Rebuild filtered after updating all_applications
         self._filtered_applications = filter_applications(
             self._all_applications,
@@ -160,8 +190,17 @@ class ApplicationModel(QAbstractListModel):
             self._source_filter if self._source_filter != 'all' else ''
         )
         self.endResetModel()
+        self._loading = False
+        self.loadingChanged.emit(False)
         self.sourcesChanged.emit(self._sources)
         self.countChanged.emit(len(self._filtered_applications))
+    
+    @Slot(str)
+    def _on_detection_error(self, error: str):
+        self._loading = False
+        self.loadingChanged.emit(False)
+        self._error = error
+        self.errorChanged.emit(error)
     
     @Slot(int, result='QVariant')
     def getApplication(self, row: int) -> Dict[str, Any]:
@@ -177,14 +216,14 @@ class ApplicationModel(QAbstractListModel):
             if app.get('package_id') == package_id:
                 return i
         return -1
-
+    
     @Slot(int, result=str)
     def uninstallCommand(self, row: int) -> str:
         """Return the copy-paste command that removes this application."""
         if 0 <= row < len(self._filtered_applications):
             return build_uninstall_command(self._filtered_applications[row])
         return ''
-
+    
     @Slot(int, result='QVariantList')
     def relatedPackages(self, row: int) -> List[Dict[str, Any]]:
         """Return sibling applications built from the same source package."""
@@ -193,7 +232,7 @@ class ApplicationModel(QAbstractListModel):
                 self._filtered_applications[row], self._all_applications
             )
         return []
-
+    
     @Slot(int, 'QVariantList', result=str)
     def uninstallCommandWith(self, row: int, extra_packages: list) -> str:
         """Command including user-selected related packages.
@@ -210,7 +249,7 @@ class ApplicationModel(QAbstractListModel):
         }
         extras = [str(name) for name in extra_packages if str(name) in allowed]
         return build_uninstall_command(app, extras)
-
+    
     @Slot(str)
     def copyText(self, text: str):
         """Copy text to the system clipboard (used by the detail sheet)."""

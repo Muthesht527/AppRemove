@@ -10,6 +10,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtCore import QUrl, QCoreApplication, QSize, Qt
 
 from backend.model import ApplicationModel
+from backend.settings import Settings, get_settings
 
 
 class IconProvider(QQuickImageProvider):
@@ -67,9 +68,13 @@ def main():
 
     # Register the ApplicationModel type for QML
     qmlRegisterType(ApplicationModel, "AppRemove", 1, 0, "ApplicationModel")
+    qmlRegisterType(Settings, "AppRemove", 1, 0, "Settings")
 
     engine = QQmlApplicationEngine()
     engine.addImageProvider("appicon", IconProvider())
+
+    # Expose global settings instance to QML
+    engine.rootContext().setContextProperty("appSettings", get_settings())
 
     # Locate Main.qml
     base_dir = Path(__file__).parent
