@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..command import run_command
-from .base import PackageManager
+from .base import PackageManager, iter_path_chunks
 
+
+_RPM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]*$")
 
 _QUERY_FORMAT = (
     "%{NAME}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t"
@@ -90,29 +93,31 @@ def get_rpm_files(package_name: str) -> List[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
-def _installed_from_source(source_package: str) -> List[Dict[str, Any]]:
-    if not source_package:
-        return []
+def _query_owner_chunk(paths: List[Path]) -> Optional[Dict[Path, Optional[str]]]:
+    """Return a path -> owner mapping for a chunk, or None to fall back."""
     result = run_command(
-        ["rpm", "-qa", "--qf", "%{NAME}\t%{SIZE}\t%{SUMMARY}\t%{SOURCERPM}\n"]
+        ["rpm", "-qf", "--qf", "%{NAME}\n"] + [str(path) for path in paths],
+        timeout=30,
     )
-    if result is None or result.returncode != 0:
-        return []
-
-    peers: List[Dict[str, Any]] = []
-    for line in result.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 4:
+    # rpm exits with the number of queries that failed (unowned/missing
+    # files), so any non-negative exit code can be valid; stdout and stderr
+    # are checked line by line below instead.
+    if result is None or result.returncode < 0 or result.stderr.strip():
+        return None
+    lines = result.stdout.splitlines()
+    if len(lines) != len(paths):
+        return None
+    owners: Dict[Path, Optional[str]] = {}
+    for path, line in zip(paths, lines):
+        if line == f"file {path} is not owned by any package":
+            owners[path] = None
             continue
-        name, size, summary, peer_source = parts[:4]
-        if peer_source != source_package:
-            continue
-        peers.append({
-            "name": name,
-            "size": int(size) if size.isdigit() else 0,
-            "summary": _clean(summary),
-        })
-    return peers
+        name = line.strip()
+        if _RPM_NAME_RE.fullmatch(name):
+            owners[path] = name
+        else:
+            return None
+    return owners
 
 
 class RpmManager(PackageManager):
@@ -132,6 +137,29 @@ class RpmManager(PackageManager):
             return None
         owner = result.stdout.strip()
         return owner or None
+
+    def _owners_of_files(self, paths: List[Path]) -> Dict[Path, Optional[str]]:
+        unique_paths = list(dict.fromkeys(paths))
+        owners: Dict[Path, Optional[str]] = {}
+        for chunk in iter_path_chunks(unique_paths):
+            batch = _query_owner_chunk(chunk)
+            if batch is None:
+                for path in chunk:
+                    owners[path] = self.owner_of_file(path)
+            else:
+                owners.update(batch)
+        return owners
+
+    def resolve_owners(
+        self,
+        entries: List[Tuple[Path, Dict[str, str], str]],
+        packages: Dict[str, Dict[str, Any]],
+    ) -> Dict[Path, Optional[str]]:
+        owners = self._owners_of_files([path for path, _, _ in entries])
+        return {
+            path: owner if owner in packages else None
+            for path, owner in owners.items()
+        }
 
     def removal_argv(
         self,
@@ -193,15 +221,26 @@ class RpmManager(PackageManager):
         if not source_package or source_package == "(none)":
             return []
 
-        desktop_owners = {
-            item.get("package_id")
-            for item in all_apps
-            if item.get("source") == "rpm"
-        }
-        related = [
-            peer
-            for peer in _installed_from_source(source_package)
-            if peer["name"] != owner and peer["name"] in desktop_owners
-        ]
+        # All detected RPM apps already carry their source package metadata,
+        # so siblings can be found without another full ``rpm -qa`` query.
+        related: List[Dict[str, Any]] = []
+        seen_packages = set()
+        for item in all_apps:
+            if item.get("source") != "rpm":
+                continue
+            package_id = item.get("package_id") or ""
+            if (
+                not package_id
+                or package_id == owner
+                or package_id in seen_packages
+                or (item.get("source_package") or "") != source_package
+            ):
+                continue
+            seen_packages.add(package_id)
+            related.append({
+                "name": package_id,
+                "size": item.get("size", 0),
+                "summary": item.get("summary", ""),
+            })
         related.sort(key=lambda item: item["name"])
         return related

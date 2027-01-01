@@ -64,22 +64,68 @@ class RpmManagerTests(unittest.TestCase):
         self.assertEqual(argv, ["sudo", "rpm", "-e", "firefox"])
 
     def test_related_packages_only_desktop_apps(self):
-        output = (
-            "firefox\t100\tWeb browser\tfirefox.src.rpm\n"
-            "thunderbird\t200\tMail\tfirefox.src.rpm\n"
-            "firefox-libs\t300\tLibraries\tfirefox.src.rpm\n"
-            "unrelated\t400\tOther\tother.src.rpm\n"
-        )
         apps = [
-            {"source": "rpm", "package_id": "firefox"},
-            {"source": "rpm", "package_id": "thunderbird"},
+            {
+                "source": "rpm", "package_id": "firefox", "name": "Firefox",
+                "source_package": "firefox.src.rpm", "size": 100, "summary": "Web browser",
+            },
+            {
+                "source": "rpm", "package_id": "thunderbird", "name": "Thunderbird",
+                "source_package": "firefox.src.rpm", "size": 200, "summary": "Mail",
+            },
+            {
+                "source": "rpm", "package_id": "unrelated", "name": "Other",
+                "source_package": "other.src.rpm", "size": 400, "summary": "Other",
+            },
         ]
-        with patch("backend.package_managers.rpm_dnf.run_command", return_value=proc(output)):
+        with patch("backend.package_managers.rpm_dnf.run_command") as run_mock:
             related = RpmManager().related_packages(
                 {"source": "rpm", "package_id": "firefox", "source_package": "firefox.src.rpm"},
                 apps,
             )
+        run_mock.assert_not_called()
         self.assertEqual([item["name"] for item in related], ["thunderbird"])
+        self.assertEqual(related[0]["size"], 200)
+
+    def test_batch_owners_resolve_in_one_query(self):
+        owned = Path("/usr/share/applications/firefox.desktop")
+        unowned = Path("/usr/share/applications/mine.desktop")
+        unknown = Path("/usr/share/applications/other.desktop")
+        entries = [(owned, {}, "firefox"), (unowned, {}, "mine"), (unknown, {}, "other")]
+        output = (
+            "firefox\n"
+            f"file {unowned} is not owned by any package\n"
+            "not-installed\n"
+        )
+        with patch(
+            "backend.package_managers.rpm_dnf.run_command",
+            return_value=proc(output, returncode=2),
+        ) as run_mock:
+            owners = RpmManager().resolve_owners(entries, {"firefox": {}})
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(owners[owned], "firefox")
+        self.assertIsNone(owners[unowned])
+        self.assertIsNone(owners[unknown])
+
+    def test_batch_owner_parse_error_falls_back_per_file(self):
+        first = Path("/usr/share/applications/a.desktop")
+        second = Path("/usr/share/applications/b.desktop")
+        entries = [(first, {}, "a"), (second, {}, "b")]
+        responses = [
+            proc("unexpected output\n"),
+            proc("firefox\n"),
+            proc("thunderbird\n"),
+        ]
+        with patch(
+            "backend.package_managers.rpm_dnf.run_command",
+            side_effect=responses,
+        ) as run_mock:
+            owners = RpmManager().resolve_owners(
+                entries, {"firefox": {}, "thunderbird": {}}
+            )
+        self.assertEqual(run_mock.call_count, 3)
+        self.assertEqual(owners[first], "firefox")
+        self.assertEqual(owners[second], "thunderbird")
 
 
 class DebManagerTests(unittest.TestCase):
@@ -114,6 +160,27 @@ class DebManagerTests(unittest.TestCase):
         ):
             owner = DebManager().owner_of_file(Path("/usr/share/applications/firefox.desktop"))
         self.assertEqual(owner, "firefox")
+
+    def test_batch_owners_resolve_in_one_query(self):
+        one = Path("/usr/share/applications/firefox.desktop")
+        two = Path("/usr/share/applications/shared.desktop")
+        unowned = Path("/home/user/.local/share/applications/mine.desktop")
+        entries = [(one, {}, "firefox"), (two, {}, "shared"), (unowned, {}, "mine")]
+        output = (
+            f"firefox: {one}\n"
+            f"pkg-a, pkg-b: {two}\n"
+        )
+        with patch(
+            "backend.package_managers.apt_dpkg.run_command",
+            return_value=proc(output, returncode=1),
+        ) as run_mock:
+            owners = DebManager().resolve_owners(
+                entries, {"firefox": {}, "pkg-a": {}}
+            )
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(owners[one], "firefox")
+        self.assertEqual(owners[two], "pkg-a")
+        self.assertIsNone(owners[unowned])
 
         with patch(
             "backend.package_managers.apt_dpkg.shutil.which",
@@ -155,6 +222,20 @@ class PacmanManagerTests(unittest.TestCase):
         ):
             owner = PacmanManager().owner_of_file(Path("/usr/share/applications/x.desktop"))
         self.assertEqual(owner, "x")
+
+    def test_batch_owners_resolve_in_one_query(self):
+        one = Path("/usr/share/applications/firefox.desktop")
+        unowned = Path("/usr/share/applications/mine.desktop")
+        entries = [(one, {}, "firefox"), (unowned, {}, "mine")]
+        output = f"{one} is owned by firefox 135.0-1\n"
+        with patch(
+            "backend.package_managers.pacman.run_command",
+            return_value=proc(output, returncode=1),
+        ) as run_mock:
+            owners = PacmanManager().resolve_owners(entries, {"firefox": {}})
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(owners[one], "firefox")
+        self.assertIsNone(owners[unowned])
 
     def test_removal(self):
         argv = PacmanManager().removal_argv({"package_id": "firefox"})
@@ -683,6 +764,126 @@ class DesktopDetectionTests(unittest.TestCase):
         self.assertEqual(by_name["Mine"]["source"], "local")
         self.assertEqual(by_name["Mine"]["source_label"], "Local")
         self.assertEqual(by_name["Mine"]["package_id"], "mine")
+
+    def test_desktop_parser_handles_comments_localized_keys_and_duplicates(self):
+        from backend import desktop
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / "good.desktop"
+            good.write_text(
+                "# comment\n"
+                "[Other]\n"
+                "Ignored=1\n"
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=First\n"
+                "Name=Final\n"
+                "Name[de]=Lokalisiert\n"
+                "Comment=Line one\n"
+                " continued\n"
+                "NoDisplay=false\n",
+                encoding="utf-8",
+            )
+            hidden = root / "hidden.desktop"
+            hidden.write_text(
+                "[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\n",
+                encoding="utf-8",
+            )
+            broken = root / "broken.desktop"
+            broken.write_text("Name=NoSection\n", encoding="utf-8")
+
+            entry = desktop._parse_desktop_file(good)
+            self.assertEqual(entry["Name"], "Final")
+            self.assertNotIn("Name[de]", entry)
+            self.assertEqual(entry["Comment"], "Line one\ncontinued")
+            self.assertIsNone(desktop._parse_desktop_file(hidden))
+            self.assertIsNone(desktop._parse_desktop_file(broken))
+
+    def test_stale_appimage_desktop_entry_is_skipped(self):
+        from backend import desktop
+        from backend.package_managers.appimage import _is_stale_appimage_desktop, _is_appimage_file
+
+        # Create a valid AppImage header for testing
+        APPIMAGE_HEADER = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 32
+        def make_appimage(path: Path, valid=True):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            header = APPIMAGE_HEADER if valid else b"\x7fELF\x02\x01\x01\x00NO\x02" + b"\x00" * 32
+            path.write_bytes(header + b"payload")
+            path.chmod(0o755)
+            return path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Create a valid AppImage file
+            image = make_appimage(tmp_path / "MyApp.AppImage")
+            # Desktop entry pointing to existing AppImage - should NOT be stale
+            entry_valid = {
+                "Type": "Application",
+                "Name": "MyApp",
+                "Exec": f'"{image}" %U',
+            }
+            self.assertFalse(_is_stale_appimage_desktop(entry_valid))
+
+            # Delete the AppImage file
+            image.unlink()
+            # Same desktop entry now points to deleted file - SHOULD be stale
+            self.assertTrue(_is_stale_appimage_desktop(entry_valid))
+
+            # Desktop entry with no Exec - not stale (not an AppImage entry)
+            entry_no_exec = {"Type": "Application", "Name": "Test"}
+            self.assertFalse(_is_stale_appimage_desktop(entry_no_exec))
+
+            # Desktop entry pointing to non-AppImage file - not stale (not an AppImage)
+            entry_other = {"Type": "Application", "Name": "Other", "Exec": "/usr/bin/ls"}
+            self.assertFalse(_is_stale_appimage_desktop(entry_other))
+
+            # Test full detection skips stale AppImage desktop entries
+            root = tmp_path / "applications"
+            root.mkdir()
+            stale_desktop = root / "stale.desktop"
+            stale_desktop.write_text(
+                "[Desktop Entry]\nType=Application\nName=StaleApp\nExec=/deleted/path.AppImage\n",
+                encoding="utf-8",
+            )
+            with patch.object(desktop, "_application_directories", return_value=[root]):
+                with patch.object(desktop, "available_managers", return_value=[]):
+                    apps = desktop.detect_desktop_applications()
+            self.assertEqual(len(apps), 0, "Stale AppImage desktop entry should be skipped")
+
+    def test_cleanup_stale_appimages_preview(self):
+        from backend import desktop
+        from backend.uninstall import build_cleanup_stale_appimages
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Create a valid AppImage file
+            image = make_appimage(tmp_path / "MyApp.AppImage")
+            
+            # Create a desktop entry pointing to existing AppImage
+            root = tmp_path / "applications"
+            root.mkdir()
+            valid_desktop = root / "valid.desktop"
+            valid_desktop.write_text(
+                f"[Desktop Entry]\nType=Application\nName=ValidApp\nExec=\"{image}\" %U\n",
+                encoding="utf-8",
+            )
+            
+            # Create a desktop entry pointing to deleted AppImage
+            stale_desktop = root / "stale.desktop"
+            stale_desktop.write_text(
+                "[Desktop Entry]\nType=Application\nName=StaleApp\nExec=/deleted/path.AppImage\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(desktop, "_application_directories", return_value=[root]):
+                preview = build_cleanup_stale_appimages()
+
+            self.assertEqual(preview["selectedCount"], 1)
+            self.assertEqual(preview["commandCount"], 1)
+            self.assertEqual(len(preview["selected"]), 1)
+            self.assertEqual(preview["selected"][0]["name"], "StaleApp")
+            self.assertIn("gio trash", preview["command"])  # or rm
 
 
 if __name__ == "__main__":

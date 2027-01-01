@@ -10,7 +10,33 @@ import re
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+
+
+def iter_path_chunks(
+    paths: Iterable[Path],
+    max_count: int = 500,
+    max_bytes: int = 100_000,
+) -> Iterator[List[Path]]:
+    """Split paths into argument-list-sized chunks.
+
+    Keeps a single ``rpm -qf`` / ``dpkg-query -S`` / ``pacman -Qo`` invocation
+    for normal installs while staying safely below ARG_MAX on huge ones.
+    """
+    chunk: List[Path] = []
+    total = 0
+    for path in paths:
+        text = str(path)
+        if chunk and (
+            len(chunk) >= max_count or total + len(text) + 1 > max_bytes
+        ):
+            yield chunk
+            chunk = []
+            total = 0
+        chunk.append(path)
+        total += len(text) + 1
+    if chunk:
+        yield chunk
 
 
 class PackageManager(ABC):
@@ -62,6 +88,22 @@ class PackageManager(ABC):
     def owner_of_file(self, path: Path) -> Optional[str]:
         """Return the package owning *path*, or None."""
         return None
+
+    def resolve_owners(
+        self,
+        entries: List[Tuple[Path, Dict[str, str], str]],
+        packages: Dict[str, Dict[str, Any]],
+    ) -> Dict[Path, Optional[str]]:
+        """Resolve owners for many desktop entries at once.
+
+        ``entries`` is a list of ``(path, entry, desktop_id)`` tuples. The
+        default calls :meth:`resolve_owner` per entry; adapters with a batch
+        ownership query override this while preserving identical results.
+        """
+        return {
+            path: self.resolve_owner(path, entry, packages, desktop_id)
+            for path, entry, desktop_id in entries
+        }
 
     def metadata_for(
         self,

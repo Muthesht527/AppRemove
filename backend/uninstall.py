@@ -9,6 +9,7 @@ import shlex
 from typing import Any, Dict, List, Optional
 
 from .package_managers import manager_for_source, source_label
+from .desktop import find_stale_appimage_desktop_entries
 
 
 def _quote_argv(argv: List[str]) -> str:
@@ -134,5 +135,62 @@ def build_batch_uninstall(selected_apps: List[Dict[str, Any]]) -> Dict[str, Any]
         "selected": selected_entries,
         "skipped": skipped,
         "commandCount": len(groups),
+        "selectedCount": len(selected_entries),
+    }
+
+
+def build_cleanup_stale_appimages() -> Dict[str, Any]:
+    """Build copy-paste commands to remove stale AppImage .desktop files.
+
+    Scans all application directories for .desktop entries that point to
+    deleted AppImage files (checked via X-AppImage-Version or .AppImage path
+    in Exec). Returns a preview dict with the same structure as
+    :func:`build_batch_uninstall`.
+    """
+    stale_entries = find_stale_appimage_desktop_entries()
+    if not stale_entries:
+        return {
+            "groups": [],
+            "command": "",
+            "selected": [],
+            "skipped": [],
+            "commandCount": 0,
+            "selectedCount": 0,
+            "message": "No stale AppImage desktop entries found.",
+        }
+
+    selected_entries: List[Dict[str, Any]] = []
+    commands: List[str] = []
+
+    for entry in stale_entries:
+        desktop_file = entry.get("desktop_file", "")
+        if not desktop_file:
+            continue
+        selected_entries.append({
+            "name": entry.get("name", "Unknown"),
+            "desktop_file": desktop_file,
+            "missing_appimage": entry.get("missing_appimage", ""),
+        })
+        # Prefer gio trash for safety; fall back to rm.
+        try:
+            import shutil
+            if shutil.which("gio"):
+                commands.append(f"gio trash -- {shlex.quote(desktop_file)}")
+            else:
+                commands.append(f"rm -- {shlex.quote(desktop_file)}")
+        except Exception:
+            commands.append(f"rm -- {shlex.quote(desktop_file)}")
+
+    return {
+        "groups": [{
+            "label": "Stale .desktop files",
+            "command": "\n".join(commands),
+            "app_names": [e["name"] for e in selected_entries],
+            "source": "cleanup",
+        }],
+        "command": "\n".join(commands),
+        "selected": selected_entries,
+        "skipped": [],
+        "commandCount": 1,
         "selectedCount": len(selected_entries),
     }

@@ -7,7 +7,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QGuiApplication
 from .detector import filter_applications
 from .package_managers import source_label
-from .uninstall import build_batch_uninstall, build_uninstall_command
+from .uninstall import build_batch_uninstall, build_uninstall_command, build_cleanup_stale_appimages
 from .related import find_related_packages
 from .worker import DetectionManager
 
@@ -262,6 +262,11 @@ class ApplicationModel(QAbstractListModel):
             if app.get('id', '') in self._selected_ids
         ]
         return build_batch_uninstall(selected_apps)
+
+    @Slot(result='QVariant')
+    def cleanupStaleAppImagesPreview(self) -> Dict[str, Any]:
+        """Build the command preview for cleaning up stale AppImage .desktop files."""
+        return build_cleanup_stale_appimages()
     
     def _rebuild_filtered(self):
         """Rebuild filtered list and notify views."""

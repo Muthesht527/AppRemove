@@ -91,11 +91,15 @@ def main():
     url = QUrl.fromLocalFile(str(qml_path))
     engine.addImportPath(str(base_dir))
 
-    def handle_failure():
-        QCoreApplication.exit(-1)
-
-    engine.objectCreationFailed.connect(handle_failure)
     engine.load(url)
+
+    # QML loading is async; process events and wait briefly for objects
+    for _ in range(10):
+        if engine.rootObjects():
+            break
+        QCoreApplication.processEvents()
+        import time
+        time.sleep(0.05)
 
     if not engine.rootObjects():
         print(f"Failed to load QML from {qml_path}", file=sys.stderr)

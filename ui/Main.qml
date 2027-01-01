@@ -39,6 +39,7 @@ Kirigami.ApplicationWindow {
         property int selectedRow: -1
         property string selectedCommand: ""
         property var batchPreview: ({})
+        property var cleanupPreview: ({})
 
         function formatSize(bytes) {
             if (bytes >= 1024 * 1024 * 1024) {
@@ -332,6 +333,20 @@ Kirigami.ApplicationWindow {
             }
         }
 
+        Kirigami.Dialog {
+            id: cleanupDialog
+            title: qsTr("Clean up stale AppImage entries")
+            preferredWidth: Kirigami.Units.gridUnit * 36
+            padding: Kirigami.Units.largeSpacing
+
+            BatchRemovalSheet {
+                id: cleanupSheet
+                preview: appPage.cleanupPreview
+                onCopyAll: (text) => appModel.copyText(text)
+                onCloseRequested: cleanupDialog.close()
+            }
+        }
+
         // Keep the filter pill highlight in sync when settings change is irrelevant,
         // but make sure the pills reflect model state after reloads.
         Connections {
@@ -345,6 +360,16 @@ Kirigami.ApplicationWindow {
                 if (!appModel.selectionMode) {
                     batchDialog.close()
                 }
+            }
+        }
+
+        Connections {
+            target: appSettings
+
+            function onCleanupStaleAppImagesRequested() {
+                appPage.cleanupPreview = appModel.cleanupStaleAppImagesPreview()
+                cleanupSheet.clearCopyFeedback()
+                cleanupDialog.open()
             }
         }
     }

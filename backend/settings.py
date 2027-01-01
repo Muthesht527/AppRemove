@@ -33,6 +33,7 @@ class Settings(QObject):
     showInstallDateChanged = Signal(bool)
     autoRefreshAfterUninstallChanged = Signal(bool)
     workerThreadCountChanged = Signal(int)
+    cleanupStaleAppImagesRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -150,6 +151,11 @@ class Settings(QObject):
             self._data["workerThreadCount"] = value
             self.workerThreadCountChanged.emit(value)
             self._save()
+
+    @Slot()
+    def cleanupStaleAppImages(self):
+        """Request cleanup of stale AppImage .desktop files."""
+        self.cleanupStaleAppImagesRequested.emit()
 
 
 # Global instance

@@ -153,6 +153,22 @@ Item {
             }
         }
 
+        // Maintenance
+        SectionHeading {
+            text: qsTr("Maintenance")
+        }
+
+        Button {
+            Layout.fillWidth: true
+            text: qsTr("Clean up stale AppImage entries")
+            icon.name: "user-trash"
+            onClicked: {
+                root.settings && root.settings.cleanupStaleAppImages()
+            }
+            ToolTip.visible: true
+            ToolTip.text: qsTr("Find and remove .desktop files pointing to deleted AppImages")
+        }
+
         // About
         SectionHeading {
             text: qsTr("About")

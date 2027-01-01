@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..command import run_command
-from .base import PackageManager
+from .base import PackageManager, iter_path_chunks
 
 
 _QUERY_WITH_SUMMARY = (
@@ -65,6 +65,48 @@ def _query_packages() -> List[Dict[str, Any]]:
     return packages
 
 
+def _first_owner(owners_part: str) -> Optional[str]:
+    for owner in owners_part.split(","):
+        owner = owner.strip()
+        if owner and "/" not in owner:
+            return owner
+    return None
+
+
+def _query_owners_chunk(paths: List[Path]) -> Optional[Dict[Path, Optional[str]]]:
+    result = run_command(
+        ["dpkg-query", "-S"] + [str(path) for path in paths], timeout=30
+    )
+    if result is None or result.returncode not in (0, 1):
+        return None
+    by_text = {str(path): path for path in paths}
+    owners: Dict[Path, Optional[str]] = {}
+    unmatched_owner_line = False
+    for line in result.stdout.splitlines():
+        if ": " not in line:
+            continue
+        owners_part, rest = line.split(": ", 1)
+        owner = _first_owner(owners_part)
+        if not owner:
+            continue
+        candidates = [rest]
+        if ", " in rest:
+            candidates.extend(rest.split(", "))
+        matched = False
+        for candidate in candidates:
+            path = by_text.get(candidate)
+            if path is not None:
+                owners.setdefault(path, owner)
+                matched = True
+        if not matched:
+            unmatched_owner_line = True
+    if unmatched_owner_line:
+        return None
+    for path in paths:
+        owners.setdefault(path, None)
+    return owners
+
+
 class DebManager(PackageManager):
     id = "deb"
     display_name = "APT/DEB"
@@ -81,12 +123,33 @@ class DebManager(PackageManager):
         for line in result.stdout.splitlines():
             if ": " not in line:
                 continue
-            owners_part = line.split(": ", 1)[0]
-            for owner in owners_part.split(","):
-                owner = owner.strip()
-                if owner and "/" not in owner:
-                    return owner
+            owner = _first_owner(line.split(": ", 1)[0])
+            if owner:
+                return owner
         return None
+
+    def _owners_of_files(self, paths: List[Path]) -> Dict[Path, Optional[str]]:
+        unique_paths = list(dict.fromkeys(paths))
+        owners: Dict[Path, Optional[str]] = {}
+        for chunk in iter_path_chunks(unique_paths):
+            batch = _query_owners_chunk(chunk)
+            if batch is None:
+                for path in chunk:
+                    owners[path] = self.owner_of_file(path)
+            else:
+                owners.update(batch)
+        return owners
+
+    def resolve_owners(
+        self,
+        entries: List[Tuple[Path, Dict[str, str], str]],
+        packages: Dict[str, Dict[str, Any]],
+    ) -> Dict[Path, Optional[str]]:
+        owners = self._owners_of_files([path for path, _, _ in entries])
+        return {
+            path: owner if owner in packages else None
+            for path, owner in owners.items()
+        }
 
     def removal_argv(
         self,

@@ -5,10 +5,10 @@ from __future__ import annotations
 import datetime as dt
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..command import run_command
-from .base import PackageManager
+from .base import PackageManager, iter_path_chunks
 
 
 _SIZE_UNITS = {
@@ -86,6 +86,43 @@ def _query_packages() -> List[Dict[str, Any]]:
     return packages
 
 
+def _parse_owner_line(line: str) -> Tuple[Optional[str], Optional[str]]:
+    """Parse ``/<path> is owned by <pkg> <version>`` into (path, owner)."""
+    marker = " is owned by "
+    if marker not in line:
+        return None, None
+    path_text, rest = line.split(marker, 1)
+    tokens = rest.split()
+    if not tokens:
+        return None, None
+    return path_text, tokens[0]
+
+
+def _query_owners_chunk(paths: List[Path]) -> Optional[Dict[Path, Optional[str]]]:
+    result = run_command(
+        ["pacman", "-Qo"] + [str(path) for path in paths], timeout=30
+    )
+    if result is None or result.returncode not in (0, 1):
+        return None
+    by_text = {str(path): path for path in paths}
+    owners: Dict[Path, Optional[str]] = {}
+    unmatched_owner_line = False
+    for line in result.stdout.splitlines():
+        path_text, owner = _parse_owner_line(line)
+        if not path_text or not owner:
+            continue
+        path = by_text.get(path_text)
+        if path is None:
+            unmatched_owner_line = True
+            continue
+        owners[path] = owner
+    if unmatched_owner_line:
+        return None
+    for path in paths:
+        owners.setdefault(path, None)
+    return owners
+
+
 class PacmanManager(PackageManager):
     id = "pacman"
     display_name = "Pacman"
@@ -111,6 +148,29 @@ class PacmanManager(PackageManager):
             return None
         tokens = text.split(marker, 1)[1].split()
         return tokens[0] if tokens else None
+
+    def _owners_of_files(self, paths: List[Path]) -> Dict[Path, Optional[str]]:
+        unique_paths = list(dict.fromkeys(paths))
+        owners: Dict[Path, Optional[str]] = {}
+        for chunk in iter_path_chunks(unique_paths):
+            batch = _query_owners_chunk(chunk)
+            if batch is None:
+                for path in chunk:
+                    owners[path] = self.owner_of_file(path)
+            else:
+                owners.update(batch)
+        return owners
+
+    def resolve_owners(
+        self,
+        entries: List[Tuple[Path, Dict[str, str], str]],
+        packages: Dict[str, Dict[str, Any]],
+    ) -> Dict[Path, Optional[str]]:
+        owners = self._owners_of_files([path for path, _, _ in entries])
+        return {
+            path: owner if owner in packages else None
+            for path, owner in owners.items()
+        }
 
     def removal_argv(
         self,

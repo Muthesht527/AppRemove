@@ -126,6 +126,52 @@ def _path_from_exec(exec_line: str) -> Optional[str]:
     return None
 
 
+def _extract_appimage_path_from_exec(exec_line: str) -> Optional[str]:
+    """Extract a candidate AppImage path from a desktop Exec line.
+
+    Unlike :func:`_path_from_exec`, this does not require the file to exist
+    or be a valid AppImage; it returns the first absolute path that looks
+    like an AppImage (ends with .AppImage or .appimage, case-insensitive).
+    """
+    try:
+        tokens = shlex.split(exec_line)
+    except ValueError:
+        tokens = exec_line.split()
+
+    for token in tokens:
+        token = token.strip()
+        if not token or token.startswith("%"):
+            continue
+        if token in ("env",) or ("=" in token and not token.startswith("/")):
+            continue
+        candidate = Path(os.path.expanduser(token))
+        if not candidate.is_absolute():
+            continue
+        # Heuristic: AppImage files typically have .AppImage or .appimage suffix.
+        if candidate.suffix.lower() in (".appimage",):
+            return _normalize(candidate)
+    return None
+
+
+def _is_stale_appimage_desktop(entry: Dict[str, str]) -> bool:
+    """Return True if the desktop entry points to a deleted AppImage file."""
+    exec_line = entry.get("Exec", "")
+    # Strong hint: explicit X-AppImage-Version key.
+    if entry.get("X-AppImage-Version"):
+        appimage_path = _extract_appimage_path_from_exec(exec_line)
+        if appimage_path:
+            path = Path(appimage_path)
+            return not (path.is_file() and _is_appimage_file(path))
+    # Fallback: Exec points to a .AppImage file that no longer exists/valid.
+    appimage_path = _extract_appimage_path_from_exec(exec_line)
+    if not appimage_path:
+        return False
+    path = Path(appimage_path)
+    if not path.is_file():
+        return True
+    return not _is_appimage_file(path)
+
+
 class AppImageManager(PackageManager):
     id = "appimage"
     display_name = "AppImage"
