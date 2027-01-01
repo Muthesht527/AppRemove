@@ -38,6 +38,7 @@ Kirigami.ApplicationWindow {
         property var selectedExtras: []
         property int selectedRow: -1
         property string selectedCommand: ""
+        property var batchPreview: ({})
 
         function formatSize(bytes) {
             if (bytes >= 1024 * 1024 * 1024) {
@@ -69,6 +70,31 @@ Kirigami.ApplicationWindow {
             selectedCommand = appModel.uninstallCommand(row)
             detailSheet.clearCopyFeedback()
             detailsDialog.open()
+        }
+
+        function handleAppClicked(row) {
+            if (appModel.selectionMode) {
+                appModel.toggleSelectionRow(row)
+            } else {
+                openDetails(row)
+            }
+        }
+
+        function toggleSelectionMode() {
+            if (appModel.selectionMode) {
+                appModel.exitSelectionMode()
+            } else {
+                appModel.enterSelectionMode()
+            }
+        }
+
+        function openBatchRemoval() {
+            if (appModel.selectedCount === 0) {
+                return
+            }
+            appPage.batchPreview = appModel.batchRemovalPreview()
+            batchSheet.clearCopyFeedback()
+            batchDialog.open()
         }
 
         function toggleRelated(name, checked) {
@@ -105,6 +131,12 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     placeholderText: qsTr("Search applications...")
                     onTextChanged: appModel.searchText = text
+                }
+
+                Button {
+                    text: appModel.selectionMode ? qsTr("Cancel") : qsTr("Select")
+                    icon.name: appModel.selectionMode ? "dialog-cancel" : "edit-select"
+                    onClicked: appPage.toggleSelectionMode()
                 }
 
                 ToolButton {
@@ -181,8 +213,10 @@ Kirigami.ApplicationWindow {
                         showVersion: appSettings.showVersion
                         showSize: appSettings.showSize
                         showSource: appSettings.showSource
+                        selectionMode: appModel.selectionMode
+                        selected: model.selected
                         formatSizeFn: appPage.formatSize
-                        onClicked: appPage.openDetails(index)
+                        onClicked: appPage.handleAppClicked(index)
                     }
                 }
 
@@ -201,6 +235,58 @@ Kirigami.ApplicationWindow {
                     width: implicitWidth
                     visible: appModel.count > 0 && !appModel.loading
                     onJumpTo: (letter) => appPage.jumpToLetter(letter)
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                visible: appModel.selectionMode
+                implicitHeight: selectionBar.implicitHeight + Kirigami.Units.smallSpacing * 2
+                radius: Kirigami.Units.cornerRadius
+                color: Kirigami.Theme.alternateBackgroundColor
+                border.width: 1
+                border.color: Kirigami.ColorUtils.linearInterpolation(
+                                  Kirigami.Theme.backgroundColor,
+                                  Kirigami.Theme.textColor, 0.18)
+
+                RowLayout {
+                    id: selectionBar
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: Kirigami.Units.largeSpacing
+                    anchors.rightMargin: Kirigami.Units.largeSpacing
+                    anchors.topMargin: Kirigami.Units.smallSpacing
+                    spacing: Kirigami.Units.smallSpacing
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: appModel.selectedCount === 1
+                              ? qsTr("1 selected")
+                              : qsTr("%1 selected").arg(appModel.selectedCount)
+                        font.bold: true
+                    }
+
+                    Button {
+                        text: qsTr("Select all")
+                        icon.name: "edit-select-all"
+                        enabled: appModel.count > 0
+                        onClicked: appModel.selectAllVisible()
+                    }
+
+                    Button {
+                        text: qsTr("Clear")
+                        icon.name: "edit-clear"
+                        enabled: appModel.selectedCount > 0
+                        onClicked: appModel.clearSelection()
+                    }
+
+                    Button {
+                        text: qsTr("Remove…")
+                        icon.name: "edit-delete"
+                        enabled: appModel.selectedCount > 0
+                        onClicked: appPage.openBatchRemoval()
+                    }
                 }
             }
         }
@@ -232,11 +318,34 @@ Kirigami.ApplicationWindow {
             }
         }
 
+        Kirigami.Dialog {
+            id: batchDialog
+            title: qsTr("Remove selected applications")
+            preferredWidth: Kirigami.Units.gridUnit * 36
+            padding: Kirigami.Units.largeSpacing
+
+            BatchRemovalSheet {
+                id: batchSheet
+                preview: appPage.batchPreview
+                onCopyAll: (text) => appModel.copyText(text)
+                onCloseRequested: batchDialog.close()
+            }
+        }
+
         // Keep the filter pill highlight in sync when settings change is irrelevant,
         // but make sure the pills reflect model state after reloads.
         Connections {
             target: appModel
-            onSourceFilterChanged: filterPills.currentFilter = appModel.sourceFilter
+
+            function onSourceFilterChanged() {
+                filterPills.currentFilter = appModel.sourceFilter
+            }
+
+            function onSelectionModeChanged() {
+                if (!appModel.selectionMode) {
+                    batchDialog.close()
+                }
+            }
         }
     }
 }

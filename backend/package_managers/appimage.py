@@ -240,3 +240,27 @@ class AppImageManager(PackageManager):
         if shutil.which("gio"):
             return ["gio", "trash", "--", package_id]
         return ["rm", "--", package_id]
+
+    def batch_removal_commands(
+        self,
+        apps: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        paths: List[str] = []
+        names: List[str] = []
+        for app in apps:
+            package_id = app.get("package_id", "")
+            if self.is_valid_package_name(package_id) and package_id not in paths:
+                paths.append(package_id)
+                names.append(app.get("name", package_id))
+        if not paths:
+            return []
+        if shutil.which("gio"):
+            argv = ["gio", "trash", "--"] + paths
+        else:
+            argv = ["rm", "--"] + paths
+        return [{
+            "label": self.display_name,
+            "argv": argv,
+            "app_names": names,
+            "package_ids": paths,
+        }]

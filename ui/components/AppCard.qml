@@ -22,7 +22,11 @@ Kirigami.AbstractCard {
     property bool showVersion: true
     property bool showSize: true
     property bool showSource: true
+    property bool selectionMode: false
+    property bool selected: false
     property var formatSizeFn: (bytes) => bytes + " B"
+
+    checked: root.selectionMode && root.selected
 
     function sourceColor(source) {
         switch (source) {
@@ -46,6 +50,32 @@ Kirigami.AbstractCard {
     contentItem: RowLayout {
         width: parent.width
         spacing: Kirigami.Units.mediumSpacing
+
+        Item {
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            Layout.alignment: Qt.AlignVCenter
+            visible: root.selectionMode
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Kirigami.Units.smallSpacing / 2
+                color: root.selected ? Kirigami.Theme.highlightColor : "transparent"
+                border.width: root.selected ? 0 : 1
+                border.color: Kirigami.ColorUtils.linearInterpolation(
+                                  Kirigami.Theme.backgroundColor,
+                                  Kirigami.Theme.textColor, 0.45)
+            }
+
+            Kirigami.Icon {
+                anchors.centerIn: parent
+                width: parent.width * 0.7
+                height: width
+                source: "checkmark"
+                visible: root.selected
+                color: Kirigami.Theme.highlightedTextColor
+            }
+        }
 
         Image {
             Layout.preferredWidth: 48

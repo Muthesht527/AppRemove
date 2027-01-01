@@ -1,5 +1,6 @@
 """Unit tests for package-manager adapters using mocked command output."""
 
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from backend.package_managers.flatpak import FlatpakManager
 from backend.package_managers.pacman import PacmanManager
 from backend.package_managers.rpm_dnf import RpmManager
 from backend.package_managers.snap import SnapManager
-from backend.uninstall import build_uninstall_command
+from backend.uninstall import build_batch_uninstall, build_uninstall_command
 
 
 APPIMAGE_HEADER = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * 32
@@ -431,6 +432,206 @@ class UninstallCommandTests(unittest.TestCase):
             build_uninstall_command({"source": "local", "package_id": "firefox"}),
             "",
         )
+
+
+class BatchUninstallTests(unittest.TestCase):
+    def test_groups_by_manager_dedups_and_splits_flatpak_scopes(self):
+        apps = [
+            {"id": "rpm:firefox.desktop", "name": "Firefox", "source": "rpm", "package_id": "firefox"},
+            {"id": "rpm:firefox-esr.desktop", "name": "Firefox ESR", "source": "rpm", "package_id": "firefox"},
+            {"id": "rpm:thunderbird.desktop", "name": "Thunderbird", "source": "rpm", "package_id": "thunderbird"},
+            {
+                "id": "flatpak:org.foo.A",
+                "name": "Foo",
+                "source": "flatpak",
+                "package_id": "org.foo.A",
+                "installation": "system",
+            },
+            {
+                "id": "flatpak:org.bar.B",
+                "name": "Bar",
+                "source": "flatpak",
+                "package_id": "org.bar.B",
+                "installation": "user",
+            },
+            {"id": "snap:code", "name": "Code", "source": "snap", "package_id": "code"},
+            {"id": "local:mine.desktop", "name": "Mine", "source": "local", "package_id": "mine"},
+            {"id": "rpm:bad.desktop", "name": "Bad", "source": "rpm", "package_id": "bad; rm -rf /"},
+        ]
+        with patch(
+            "backend.package_managers.rpm_dnf.shutil.which",
+            side_effect=lambda tool: "/usr/bin/dnf" if tool == "dnf" else None,
+        ):
+            preview = build_batch_uninstall(apps)
+
+        self.assertEqual(preview["commandCount"], 4)
+        self.assertEqual(
+            [group["label"] for group in preview["groups"]],
+            ["RPM", "Flatpak (system)", "Flatpak (user)", "Snap"],
+        )
+        self.assertEqual(
+            preview["command"],
+            "\n".join([
+                "sudo dnf remove firefox thunderbird",
+                "flatpak uninstall --system org.foo.A",
+                "flatpak uninstall --user org.bar.B",
+                "sudo snap remove code",
+            ]),
+        )
+        self.assertEqual(preview["selectedCount"], 8)
+        skipped_names = {item["name"] for item in preview["skipped"]}
+        self.assertEqual(skipped_names, {"Mine", "Bad"})
+        reasons = {item["name"]: item["reason"] for item in preview["skipped"]}
+        self.assertIn("package manager", reasons["Mine"])
+        self.assertIn("validation", reasons["Bad"])
+
+    def test_deb_pacman_and_appimage_lines_are_quoted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = make_appimage(Path(tmp) / "My App.AppImage")
+            key = str(image.resolve())
+            apps = [
+                {"id": "deb:firefox", "name": "Firefox", "source": "deb", "package_id": "firefox"},
+                {"id": "pacman:vlc", "name": "VLC", "source": "pacman", "package_id": "vlc"},
+                {"id": "appimage:x", "name": "My App", "source": "appimage", "package_id": key},
+            ]
+            with patch(
+                "backend.package_managers.apt_dpkg.shutil.which",
+                side_effect=lambda tool: "/usr/bin/apt" if tool == "apt" else None,
+            ):
+                with patch(
+                    "backend.package_managers.appimage.shutil.which",
+                    return_value="/usr/bin/gio",
+                ):
+                    preview = build_batch_uninstall(apps)
+
+        self.assertEqual(
+            preview["command"],
+            "\n".join([
+                "sudo apt remove firefox",
+                "sudo pacman -R vlc",
+                f"gio trash -- {shlex.quote(key)}",
+            ]),
+        )
+        self.assertEqual(preview["skipped"], [])
+
+    def test_all_local_entries_produce_no_command(self):
+        preview = build_batch_uninstall([
+            {"id": "local:a.desktop", "name": "A", "source": "local", "package_id": "a"},
+        ])
+        self.assertEqual(preview["command"], "")
+        self.assertEqual(preview["groups"], [])
+        self.assertEqual(len(preview["skipped"]), 1)
+        self.assertEqual(preview["skipped"][0]["reason"], "Not managed by a package manager")
+
+    def test_unavailable_command_tool_marks_app_skipped(self):
+        with patch("backend.package_managers.apt_dpkg.shutil.which", return_value=None):
+            preview = build_batch_uninstall([
+                {"id": "deb:firefox", "name": "Firefox", "source": "deb", "package_id": "firefox"},
+            ])
+        self.assertEqual(preview["command"], "")
+        self.assertEqual(preview["skipped"][0]["reason"], "No removal command available")
+
+    def test_appimage_that_disappears_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = make_appimage(Path(tmp) / "Gone.AppImage")
+            key = str(image.resolve())
+            image.unlink()
+            preview = build_batch_uninstall([
+                {"id": "appimage:x", "name": "Gone", "source": "appimage", "package_id": key},
+            ])
+        self.assertEqual(preview["command"], "")
+        self.assertEqual(preview["skipped"][0]["reason"], "Identifier failed validation")
+
+
+class ModelSelectionTests(unittest.TestCase):
+    @staticmethod
+    def _make_model(apps):
+        from PySide6.QtCore import QObject, Signal
+        from backend.model import ApplicationModel
+
+        class FakeDetectionManager(QObject):
+            detectionStarted = Signal()
+            detectionFinished = Signal(list, list)
+            detectionError = Signal(str)
+
+            def __init__(self, parent=None):
+                super().__init__(parent)
+
+            def start_detection(self):
+                self.detectionStarted.emit()
+
+        with patch("backend.model.DetectionManager", FakeDetectionManager):
+            model = ApplicationModel()
+        model._on_detection_finished(apps, ["all", "rpm", "deb", "local"])
+        return model
+
+    def setUp(self):
+        self.apps = [
+            {"id": "rpm:a", "name": "Alpha", "source": "rpm", "source_label": "RPM", "package_id": "a"},
+            {"id": "deb:c", "name": "Gamma", "source": "deb", "source_label": "APT/DEB", "package_id": "c"},
+            {"id": "rpm:b", "name": "Beta", "source": "rpm", "source_label": "RPM", "package_id": "b"},
+            {"id": "local:d", "name": "Delta", "source": "local", "source_label": "Local", "package_id": "d"},
+        ]
+        self.model = self._make_model(self.apps)
+
+    def test_selection_survives_filter_and_select_all_visible(self):
+        model = self.model
+        self.assertFalse(model.selectionMode)
+        model.enterSelectionMode()
+        self.assertTrue(model.selectionMode)
+        model.toggleSelectionRow(0)
+        self.assertEqual(model.selectedCount, 1)
+        self.assertTrue(model.data(model.index(0, 0), model.SelectedRole))
+
+        model.searchText = "gamma"
+        self.assertEqual(model.count, 1)
+        self.assertEqual(model.selectedCount, 1)
+        model.searchText = ""
+
+        model.clearSelection()
+        model.sourceFilter = "rpm"
+        self.assertEqual(model.count, 2)
+        model.selectAllVisible()
+        self.assertEqual(model.selectedCount, 2)
+        selected_ids = {app["id"] for app in model._all_applications if app["id"] in model._selected_ids}
+        self.assertEqual(selected_ids, {"rpm:a", "rpm:b"})
+
+        model.exitSelectionMode()
+        self.assertFalse(model.selectionMode)
+        self.assertEqual(model.selectedCount, 0)
+
+    def test_refresh_prunes_removed_selected_apps_only(self):
+        model = self.model
+        model.enterSelectionMode()
+        model.toggleSelectionRow(0)
+        self.assertEqual(model.selectedCount, 1)
+        remaining = [app for app in self.apps if app["id"] != "rpm:a"]
+        model._on_detection_finished(remaining, ["all", "rpm", "deb", "local"])
+        self.assertEqual(model.selectedCount, 0)
+        self.assertTrue(model.selectionMode)
+
+        model.toggleSelectionRow(0)
+        self.assertEqual(model.selectedCount, 1)
+        refreshed = remaining + [{
+            "id": "rpm:new", "name": "New", "source": "rpm",
+            "source_label": "RPM", "package_id": "new",
+        }]
+        model._on_detection_finished(refreshed, ["all", "rpm", "deb", "local"])
+        self.assertEqual(model.selectedCount, 1)
+
+    def test_batch_preview_uses_selected_apps(self):
+        model = self.model
+        model.enterSelectionMode()
+        model.toggleSelectionRow(0)
+        model.toggleSelectionRow(1)
+        with patch(
+            "backend.package_managers.rpm_dnf.shutil.which",
+            side_effect=lambda tool: "/usr/bin/dnf" if tool == "dnf" else None,
+        ):
+            preview = model.batchRemovalPreview()
+        self.assertEqual(preview["selectedCount"], 2)
+        self.assertEqual(preview["command"], "sudo dnf remove a")
+        self.assertEqual(preview["groups"][0]["label"], "RPM")
 
 
 class _FakeDebManager(PackageManager):

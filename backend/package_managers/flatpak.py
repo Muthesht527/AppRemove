@@ -147,3 +147,41 @@ class FlatpakManager(PackageManager):
             if extra != app["package_id"] and extra not in command:
                 command.append(extra)
         return command
+
+    def batch_removal_commands(
+        self,
+        apps: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        scoped: Dict[str, List[Dict[str, Any]]] = {}
+        for app in apps:
+            raw = app.get("installation", "")
+            scope = "user" if raw == "user" else ("system" if raw else "")
+            scoped.setdefault(scope, []).append(app)
+
+        groups: List[Dict[str, Any]] = []
+        for scope, scope_apps in scoped.items():
+            ids: List[str] = []
+            names: List[str] = []
+            for app in scope_apps:
+                package_id = app.get("package_id", "")
+                if package_id and package_id not in ids:
+                    ids.append(package_id)
+                    names.append(app.get("name", package_id))
+            if not ids:
+                continue
+            command = ["flatpak", "uninstall"]
+            label = "Flatpak"
+            if scope == "user":
+                command.append("--user")
+                label = "Flatpak (user)"
+            elif scope == "system":
+                command.append("--system")
+                label = "Flatpak (system)"
+            command.extend(ids)
+            groups.append({
+                "label": label,
+                "argv": command,
+                "app_names": names,
+                "package_ids": ids,
+            })
+        return groups

@@ -82,3 +82,26 @@ class SnapManager(PackageManager):
             if extra not in packages:
                 packages.append(extra)
         return ["sudo", "snap", "remove"] + packages
+
+    def batch_removal_commands(
+        self,
+        apps: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        packages: List[str] = []
+        names: List[str] = []
+        for app in apps:
+            package_id = app.get("package_id", "")
+            if package_id and package_id not in packages:
+                packages.append(package_id)
+                names.append(app.get("name", package_id))
+        if not packages:
+            return []
+        argv = self.removal_argv({"package_id": packages[0]}, packages[1:])
+        if not argv:
+            return []
+        return [{
+            "label": self.display_name,
+            "argv": argv,
+            "app_names": names,
+            "package_ids": packages,
+        }]

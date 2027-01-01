@@ -105,3 +105,26 @@ class PackageManager(ABC):
     ) -> List[Dict[str, Any]]:
         """Return sibling applications built from the same source package."""
         return []
+
+    def batch_removal_commands(
+        self,
+        apps: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Return grouped removal commands for several apps.
+
+        Each group is
+        ``{"label": str, "argv": list[str], "app_names": list, "package_ids": list}``.
+        The default keeps each app's command separate; adapters that can
+        remove several packages in one transaction override this.
+        """
+        groups: List[Dict[str, Any]] = []
+        for app in apps:
+            argv = self.removal_argv(app, [])
+            if argv:
+                groups.append({
+                    "label": self.display_name,
+                    "argv": argv,
+                    "app_names": [app.get("name", "")],
+                    "package_ids": [app.get("package_id", "")],
+                })
+        return groups

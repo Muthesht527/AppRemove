@@ -7,7 +7,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QGuiApplication
 from .detector import filter_applications
 from .package_managers import source_label
-from .uninstall import build_uninstall_command
+from .uninstall import build_batch_uninstall, build_uninstall_command
 from .related import find_related_packages
 from .worker import DetectionManager
 
@@ -31,6 +31,7 @@ class ApplicationModel(QAbstractListModel):
     DesktopIdRole = Qt.UserRole + 13
     DesktopFileRole = Qt.UserRole + 14
     SourceLabelRole = Qt.UserRole + 15
+    SelectedRole = Qt.UserRole + 16
     
     # Signals
     searchTextChanged = Signal(str)
@@ -39,6 +40,8 @@ class ApplicationModel(QAbstractListModel):
     countChanged = Signal(int)
     loadingChanged = Signal(bool)
     errorChanged = Signal(str)
+    selectionModeChanged = Signal(bool)
+    selectionChanged = Signal()
     
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -52,6 +55,8 @@ class ApplicationModel(QAbstractListModel):
         ]
         self._loading: bool = False
         self._error: str = ''
+        self._selection_mode: bool = False
+        self._selected_ids: set = set()
         
         # Detection manager
         self._detection_manager = DetectionManager(self)
@@ -79,6 +84,7 @@ class ApplicationModel(QAbstractListModel):
             self.DesktopIdRole: b'desktopId',
             self.DesktopFileRole: b'desktopFile',
             self.SourceLabelRole: b'sourceLabel',
+            self.SelectedRole: b'selected',
         }
     
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -120,6 +126,8 @@ class ApplicationModel(QAbstractListModel):
             return app.get('desktop_file', '')
         elif role == self.SourceLabelRole:
             return app.get('source_label', '')
+        elif role == self.SelectedRole:
+            return app.get('id', '') in self._selected_ids
         
         return None
     
@@ -164,6 +172,96 @@ class ApplicationModel(QAbstractListModel):
     @Property(str, notify=errorChanged)
     def error(self) -> str:
         return self._error
+
+    @Property(bool, notify=selectionModeChanged)
+    def selectionMode(self) -> bool:
+        return self._selection_mode
+
+    @selectionMode.setter
+    def selectionMode(self, active: bool):
+        active = bool(active)
+        if self._selection_mode == active:
+            return
+        self._selection_mode = active
+        if not active and self._selected_ids:
+            self._selected_ids.clear()
+            self._emit_selection_data_changed()
+        self.selectionModeChanged.emit(active)
+        self.selectionChanged.emit()
+
+    @Property(int, notify=selectionChanged)
+    def selectedCount(self) -> int:
+        return len(self._selected_ids)
+
+    def _emit_selection_data_changed(self):
+        if not self._filtered_applications:
+            return
+        self.dataChanged.emit(
+            self.index(0),
+            self.index(len(self._filtered_applications) - 1),
+            [self.SelectedRole],
+        )
+
+    @Slot()
+    def enterSelectionMode(self):
+        self.selectionMode = True
+
+    @Slot()
+    def exitSelectionMode(self):
+        self.selectionMode = False
+
+    @Slot(int)
+    def toggleSelectionRow(self, row: int):
+        """Toggle selection for the app at *row* in the filtered list."""
+        if not self._selection_mode:
+            return
+        if not (0 <= row < len(self._filtered_applications)):
+            return
+        app_id = self._filtered_applications[row].get('id', '')
+        if not app_id:
+            return
+        if app_id in self._selected_ids:
+            self._selected_ids.discard(app_id)
+        else:
+            self._selected_ids.add(app_id)
+        self.dataChanged.emit(
+            self.index(row), self.index(row), [self.SelectedRole]
+        )
+        self.selectionChanged.emit()
+
+    @Slot()
+    def selectAllVisible(self):
+        """Select every app currently passing the search/source filter."""
+        if not self._selection_mode:
+            return
+        visible_ids = {
+            app.get('id', '')
+            for app in self._filtered_applications
+            if app.get('id', '')
+        }
+        if not visible_ids or visible_ids <= self._selected_ids:
+            return
+        self._selected_ids.update(visible_ids)
+        self._emit_selection_data_changed()
+        self.selectionChanged.emit()
+
+    @Slot()
+    def clearSelection(self):
+        if not self._selected_ids:
+            return
+        self._selected_ids.clear()
+        self._emit_selection_data_changed()
+        self.selectionChanged.emit()
+
+    @Slot(result='QVariant')
+    def batchRemovalPreview(self) -> Dict[str, Any]:
+        """Build the command preview for all currently selected apps."""
+        selected_apps = [
+            app
+            for app in self._all_applications
+            if app.get('id', '') in self._selected_ids
+        ]
+        return build_batch_uninstall(selected_apps)
     
     def _rebuild_filtered(self):
         """Rebuild filtered list and notify views."""
@@ -200,6 +298,13 @@ class ApplicationModel(QAbstractListModel):
             for source_id in sources
             if source_id != 'all'
         ]
+        # Drop selections whose app disappeared after a refresh.
+        selection_pruned = False
+        if self._selected_ids:
+            valid_ids = {app.get('id', '') for app in apps}
+            before = len(self._selected_ids)
+            self._selected_ids &= valid_ids
+            selection_pruned = len(self._selected_ids) != before
         # Rebuild filtered after updating all_applications
         self._filtered_applications = filter_applications(
             self._all_applications,
@@ -211,6 +316,8 @@ class ApplicationModel(QAbstractListModel):
         self.loadingChanged.emit(False)
         self.sourcesChanged.emit(self._sources)
         self.countChanged.emit(len(self._filtered_applications))
+        if selection_pruned:
+            self.selectionChanged.emit()
     
     @Slot(str)
     def _on_detection_error(self, error: str):
